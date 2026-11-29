@@ -58,6 +58,9 @@ function setSession(res, id) {
 
 const list = async (sql, params = []) => (await db.query(sql, params)).rows
 const success = { ok: true }
+const reportReasons = ['harassment', 'spam', 'privacy', 'other']
+const reportPostPath = /^\/api\/feed\/([a-f0-9-]{36})\/report$/
+const reviewReportPath = /^\/api\/admin\/reports\/([a-f0-9-]{36})$/
 
 async function audit(client, actor, action, type, id) {
   await client.query('INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,$3,$4)', [actor, action, type, id])
@@ -173,12 +176,28 @@ export async function api(req, res, url) {
   }
   if (path === '/api/feed') {
     if (method === 'GET') {
-      return list(`SELECT posts.id, posts.content, posts.created_at, p.full_name FROM posts
+      return list(`SELECT posts.id, posts.content, posts.created_at, p.full_name, posts.author_id = $1 AS mine,
+        EXISTS (SELECT 1 FROM post_reports r WHERE r.post_id = posts.id AND r.reporter_id = $1) AS reported FROM posts
         JOIN member_profiles p ON p.user_id = posts.author_id
-        WHERE posts.status = 'published' ORDER BY posts.created_at DESC LIMIT 100`)
+        WHERE posts.status = 'published' ORDER BY posts.created_at DESC LIMIT 100`, [user.id])
     }
     const data = await json(req)
     await db.query('INSERT INTO posts (author_id, content) VALUES ($1,$2)', [user.id, field(data, 'content', 5000)])
+    return success
+  }
+  const reportPost = reportPostPath.exec(path)
+  if (reportPost && method === 'POST') {
+    const data = await json(req)
+    if (!reportReasons.includes(data.reason)) throw new RequestError(400, 'Choose a report reason.')
+    const details = field(data, 'details', 1000, data.reason === 'other')
+    await transaction(async client => {
+      const { rows: [post] } = await client.query(
+        "SELECT id, author_id FROM posts WHERE id::text = $1 AND status = 'published' FOR UPDATE", [reportPost[1]])
+      if (!post) throw new RequestError(404, 'This post is unavailable.')
+      if (post.author_id === user.id) throw new RequestError(400, 'You cannot report your own post.')
+      await client.query(`INSERT INTO post_reports (post_id, reporter_id, reason, details)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (post_id, reporter_id) DO NOTHING`, [post.id, user.id, data.reason, details])
+    })
     return success
   }
   if (path === '/api/jobs') {
@@ -240,17 +259,41 @@ const moderation = {
 
 async function admin(req, path, actor) {
   if (path === '/api/admin/queue' && req.method === 'GET') {
-    const [registrations, posts, jobs] = await Promise.all([
+    const [registrations, posts, jobs, reports] = await Promise.all([
       list(`SELECT r.id, p.full_name, u.email FROM registration_requests r
         JOIN users u ON u.id = r.user_id JOIN member_profiles p ON p.user_id = u.id
         WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL ORDER BY r.created_at LIMIT 100`),
       list("SELECT id, content FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list("SELECT id, title, organisation, application_url FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
+      list(`SELECT r.id, r.reason, r.details, r.created_at, p.content, author.full_name AS author_name
+        FROM post_reports r JOIN posts p ON p.id = r.post_id
+        JOIN member_profiles author ON author.user_id = p.author_id
+        WHERE r.resolution IS NULL AND p.status = 'published' ORDER BY r.created_at, r.id LIMIT 100`),
     ])
-    return { registrations, posts, jobs }
+    return { registrations, posts, jobs, reports }
   }
   if (req.method !== 'POST') throw new RequestError(404, 'Page not found.')
   const data = await json(req)
+  const reviewReport = reviewReportPath.exec(path)
+  if (reviewReport) {
+    if (!['dismissed', 'hidden'].includes(data.state)) throw new RequestError(400, 'Choose a report decision.')
+    await transaction(async client => {
+      const { rows: [post] } = await client.query(`SELECT p.id FROM posts p JOIN post_reports r ON r.post_id = p.id
+        WHERE r.id::text = $1 AND p.status = 'published' FOR UPDATE OF p`, [reviewReport[1]])
+      if (!post) throw new RequestError(409, 'This report is no longer open.')
+      const report = await client.query(`UPDATE post_reports SET resolution = $2, resolved_by = $3, resolved_at = now()
+        WHERE id::text = $1 AND resolution IS NULL`, [reviewReport[1], data.state, actor])
+      if (!report.rowCount) throw new RequestError(409, 'This report has already been reviewed.')
+      if (data.state === 'hidden') {
+        await client.query("UPDATE posts SET status = 'hidden', updated_at = now() WHERE id = $1", [post.id])
+        await client.query(`UPDATE post_reports SET resolution = 'hidden', resolved_by = $2, resolved_at = now()
+          WHERE post_id = $1 AND resolution IS NULL`, [post.id, actor])
+        await audit(client, actor, 'hidden', 'posts', post.id)
+      }
+      await audit(client, actor, data.state, 'post_reports', reviewReport[1])
+    })
+    return success
+  }
   if (path === '/api/admin/events') {
     const capacity = data.capacity === '' ? null : Number(data.capacity)
     if (capacity !== null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 100_000)) {
