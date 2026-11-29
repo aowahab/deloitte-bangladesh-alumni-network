@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, useRemote, type User } from './api'
 import { eventCalendar } from './calendar'
 
@@ -58,7 +58,7 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
   children: ReactNode
   button: string
   success?: string
-  onSaved?: () => void | Promise<void>
+  onSaved?: (data: Record<string, unknown>) => void | Promise<void>
   dates?: string[]
   reset?: boolean
 }) {
@@ -79,7 +79,7 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
       await api(endpoint, data)
       if (reset) form.reset()
       setStatus(success ?? '')
-      await onSaved?.()
+      await onSaved?.(data)
     } catch (error) {
       setError((error as Error).message)
     } finally {
@@ -97,25 +97,28 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
 }
 
 export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSignIn?: () => void }) {
+  const navigate = useNavigate()
   const registering = mode === 'register'
   const mail = useRemote<{ enabled: boolean }>('/account-email')
   const verifyOnRegister = registering && mail.value?.enabled
   return <Page title={registering ? 'Join the network' : 'Sign in'} narrow>
     <p className="page-intro">{registering
       ? verifyOnRegister
-        ? 'Verify your email and set a password before the alumni team reviews your membership request.'
+        ? 'Use the code sent to your email to set a password before the alumni team reviews your membership request.'
         : 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
       : 'Access the member directory, community feed, jobs and event registration.'}</p>
     {registering && mail.loading ? <Message status="Loading registration…" /> : <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
-      success={registering ? verifyOnRegister ? 'Check your inbox for a verification link if this address is eligible.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
-      onSaved={onSignIn}>
+      success={registering ? verifyOnRegister ? 'Check your inbox for a code, then open Verify email to enter it. The code expires in 70 seconds.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
+      onSaved={verifyOnRegister ? data => {
+        void navigate('/verify-email', { state: { registrationEmail: data.email } })
+      } : onSignIn}>
       {registering && <label>Full name<input required name="name" maxLength={120} autoComplete="name" /></label>}
       <label>Email address<input required type="email" name="email" maxLength={254} autoComplete={registering ? 'email' : 'username'} /></label>
       {!verifyOnRegister && <label>Password<input required name="password" type="password" minLength={registering ? 12 : undefined} maxLength={128}
         autoComplete={registering ? 'new-password' : 'current-password'} /></label>}
     </Form>}
     {mail.value?.enabled && <p className="row-actions">
-      <Link to="/verify-email">Verify or resend email</Link>
+      <Link to="/verify-email">Verify email</Link>
       {!registering && <Link to="/reset-password">Forgot password?</Link>}
     </p>}
     <p><Link to={registering ? '/signin' : '/register'}>{registering ? 'Already a member? Sign in' : 'Register for membership'}</Link></p>
@@ -126,6 +129,8 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
   const [token] = useState(() => window.location.hash.slice(1))
   const [complete, setComplete] = useState(false)
   const verifying = purpose === 'verify'
+  const location = useLocation()
+  const initialEmail = typeof location.state?.registrationEmail === 'string' ? location.state.registrationEmail : ''
   const mail = useRemote<{ enabled: boolean }>('/account-email')
   return <Page title={verifying ? 'Verify your email' : 'Reset your password'} narrow>
     {complete ? <p role="status">{verifying ? 'Email verified and password set.' : 'Password reset.'} <Link to="/signin">Sign in</Link></p> :
@@ -137,13 +142,26 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
         <input type="hidden" name="purpose" value={purpose} />
         <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
       </Form><p><Link to={verifying ? '/verify-email' : '/reset-password'}>Request a new link</Link></p></> : <>
-        {token && <Message error="This link is invalid. You can request another below." />}
-        {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ?
-          <Form endpoint="/email/request" button={verifying ? 'Send verification email' : 'Send reset email'}
-            success="If this address is eligible, check your inbox. A new link can be requested after ten minutes.">
+        {token && <Message error="This link is invalid. Request a new email below." />}
+        {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ? <>
+          {verifying && <>
+            <p className="page-intro">Enter the six-digit code sent to your email. It expires after 70 seconds.</p>
+            <Form endpoint="/email/redeem" button="Verify email and set password" onSaved={() => setComplete(true)}>
+              <input type="hidden" name="purpose" value="verify" />
+              <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" defaultValue={initialEmail} /></label>
+              <label>Verification code<input required name="token" inputMode="numeric" autoComplete="one-time-code"
+                minLength={6} maxLength={6} pattern="[0-9]{6}" /></label>
+              <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
+            </Form>
+          </>}
+          <Form endpoint="/email/request" button={verifying ? 'Send a new code' : 'Send reset email'}
+            success={verifying
+              ? 'If this address is eligible, check your inbox. You can request another code after 70 seconds.'
+              : 'If this address is eligible, check your inbox. A new link can be requested after ten minutes.'}>
             <input type="hidden" name="purpose" value={purpose} />
-            <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" /></label>
-          </Form> : <p role="status">Account email is unavailable. <Link to="/contact">Contact the alumni team</Link>.</p>}
+            <label>Email for {verifying ? 'a new code' : 'password reset'}<input required type="email" name="email" maxLength={254} autoComplete="email" defaultValue={initialEmail} /></label>
+          </Form>
+        </> : <p role="status">Account email is unavailable. <Link to="/contact">Contact the alumni team</Link>.</p>}
       </>}
   </Page>
 }
