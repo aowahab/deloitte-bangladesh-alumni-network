@@ -212,15 +212,15 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   const { cookie: adminCookie } = await send('/signin', { email: admin, password })
   await send('/register', { email: member, name: tag })
   assert.equal(messages.length, 1)
-  const verify = messages[0].replace(/=\r?\n/g, '').match(/verify-email#([0-9a-f]{64})/)?.[1]
+  const verify = messages[0].replace(/=\r?\n/g, '').match(/verification code is ([0-9]{6})/)?.[1]
   assert.ok(verify)
   const queue = async () => (await send('/admin/queue', null, 200, adminCookie)).value.registrations
   assert.equal((await queue()).some(row => row.email === member), false)
   await send('/email/request', { email: member, purpose: 'verify' })
   assert.equal(messages.length, 1)
   await send('/email/redeem', { token: verify, password, purpose: 'reset' }, 400)
-  await send('/email/redeem', { token: verify, password, purpose: 'verify' })
-  await send('/email/redeem', { token: verify, password, purpose: 'verify' }, 400)
+  await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member })
+  await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member }, 400)
   await send('/signin', { email: member, password }, 403)
   const registration = (await queue()).find(row => row.email === member)
   assert.ok(registration)
@@ -236,4 +236,32 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   assert.equal((await send('/me', null, 200, cookie)).value, null)
   await send('/signin', { email: member, password }, 401)
   await send('/signin', { email: member, password: newPassword })
+
+  const second = 'otp-limits-' + tag + '@example.test'
+  await send('/register', { email: second, name: 'OTP limits' })
+  const secondCode = messages.at(-1).match(/verification code is ([0-9]{6})/)?.[1]
+  assert.ok(secondCode)
+  const databaseClient = new pg.Client({ connectionString: database })
+  await databaseClient.connect()
+  try {
+    const otp = await databaseClient.query(`SELECT extract(epoch FROM a.expires_at - a.issued_at)::int AS lifetime
+      FROM account_email_links a JOIN users u ON u.id = a.user_id WHERE u.email = $1 AND a.purpose = 'verify'`, [second])
+    assert.equal(otp.rows[0].lifetime, 70)
+    const wrong = secondCode === '000000' ? '000001' : '000000'
+    await Promise.all(Array.from({ length: 5 }, () =>
+      send('/email/redeem', { token: wrong, email: second, password, purpose: 'verify' }, 400)))
+    await send('/email/redeem', { token: secondCode, email: second, password, purpose: 'verify' }, 400)
+    await databaseClient.query(`UPDATE account_email_links SET issued_at = now() - interval '71 seconds', expires_at = now() - interval '1 second'
+      WHERE user_id = (SELECT id FROM users WHERE email = $1)`, [second])
+    const sent = messages.length
+    await send('/email/request', { email: second, purpose: 'verify' })
+    assert.equal(messages.length, sent + 1)
+    const freshCode = messages.at(-1).match(/verification code is ([0-9]{6})/)?.[1]
+    assert.ok(freshCode)
+    await databaseClient.query(`UPDATE account_email_links SET expires_at = now() - interval '1 second'
+      WHERE user_id = (SELECT id FROM users WHERE email = $1)`, [second])
+    await send('/email/redeem', { token: freshCode, email: second, password, purpose: 'verify' }, 400)
+  } finally {
+    await databaseClient.end()
+  }
 })

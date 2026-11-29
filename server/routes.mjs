@@ -104,9 +104,11 @@ export async function api(req, res, url) {
     if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
       throw new RequestError(400, 'Use a password between 12 and 128 characters.')
     }
-    if (!['verify', 'reset'].includes(data.purpose) || typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)
-      || !await redeemAccountLink(data.token, data.purpose, data.password)) {
-      throw new RequestError(400, 'This link is invalid or expired.')
+    const isOtp = data.purpose === 'verify' && typeof data.token === 'string' && /^[0-9]{6}$/.test(data.token)
+    const email = isOtp ? field(data, 'email', 254).toLowerCase() : undefined
+    const validLink = ['verify', 'reset'].includes(data.purpose) && typeof data.token === 'string' && /^[a-f0-9]{64}$/.test(data.token)
+    if (!(isOtp || validLink) || !await redeemAccountLink(data.token, data.purpose, data.password, email)) {
+      throw new RequestError(400, isOtp ? 'This code is invalid or expired. Request a new code if needed.' : 'This link is invalid or expired.')
     }
     setSession(res, null)
     return success
