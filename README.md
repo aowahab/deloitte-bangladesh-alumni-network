@@ -20,7 +20,7 @@ Use Node.js 24 and a PostgreSQL database. A local instance or a Neon connection 
 
 4. Run `npm run api` and `npm run dev` in separate terminals. Open http://localhost:5173. Vite proxies API requests to port 3000.
 
-Approval represents a manual membership review. The administrator should verify affiliation and control of the submitted address through the organisation's existing process before approving an account. The app does not send email. Committee and contact pages await official details.
+Approval represents a manual membership review. The administrator should verify affiliation and control of the submitted address through the organisation's existing process before approving an account. The app does not send email. Administrators publish the approved committee roster from the dashboard. The Contact page links to Deloitte Bangladesh’s official Alumni enquiries form and Dhaka office listing.
 
 ## Validate
 
@@ -35,5 +35,7 @@ Use a dedicated test database. The integration test applies migrations and creat
 ## Deploy
 
 The Dockerfile builds the frontend and serves it alongside the API from one Node.js process. Deploy to a Node.js container host behind HTTPS with `DATABASE_URL`, `AUTH_SECRET`, and `APP_ORIGIN` supplied at runtime. Set `APP_ORIGIN` to the exact HTTPS origin without a trailing slash. Configure ingress rate limits for `POST /api/signin` and `POST /api/register`.
+
+On Vercel, explicitly select the Container framework preset so it uses the root Dockerfile and serves both the SPA and API. Use a pooled PostgreSQL URL for the app and a direct PostgreSQL URL for migrations.
 
 Run `node server/migrate.mjs` as a release step before starting the service. Bootstrap an administrator using `node server/create-admin.mjs` with the same arguments and stdin procedure shown above. Use `GET /api/health` for the database-backed health check. Production sessions use secure, HTTP-only cookies.

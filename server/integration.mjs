@@ -61,6 +61,14 @@ test('member approval, community, jobs, and concurrent event registration', { ti
   assert.deepEqual(decision.map(item => item.status).sort(), [200, 409])
   const { cookie } = await request('/signin', { data: { email: member, password } })
   await request('/admin/queue', { cookie, status: 403 })
+  assert.deepEqual((await request('/committee')).value, [])
+  const members = [{ name: 'Sample member', role: 'Chair' }]
+  await request('/admin/committee', { cookie, data: { members }, status: 403 })
+  await request('/admin/committee', { cookie: adminCookie, data: { members } })
+  assert.deepEqual((await request('/committee')).value, members)
+  await request('/admin/committee', { cookie: adminCookie, data: { members: [] } })
+  assert.deepEqual((await request('/committee')).value, [])
+
   const directory = '/directory?q=' + tag
   assert.equal((await request(directory, { cookie })).value.length, 0)
   await request('/profile', { cookie, data: { name: tag, visible: true, organisation: 'Example' } })

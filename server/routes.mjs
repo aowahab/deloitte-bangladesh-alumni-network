@@ -77,6 +77,9 @@ export async function api(req, res, url) {
   if (path === '/api/events' && method === 'GET') {
     return list("SELECT id, title, description, starts_at, ends_at, location, capacity FROM events WHERE status = 'published' AND starts_at > now() ORDER BY starts_at LIMIT 100")
   }
+  if (path === '/api/committee' && method === 'GET') {
+    return (await list('SELECT members FROM executive_committee WHERE singleton'))[0]?.members ?? []
+  }
   if (path === '/api/announcements' && method === 'GET') {
     return list('SELECT id, title, content, created_at FROM announcements ORDER BY created_at DESC LIMIT 100')
   }
@@ -237,6 +240,21 @@ async function admin(req, path, actor) {
         VALUES ($1,$2,$3,$4,$5,$6,'published',$7) RETURNING id`, [field(data, 'title', 160), field(data, 'description', 5000),
         start, end, field(data, 'location', 160, false), capacity, actor])
       await audit(client, actor, 'published', 'events', event.id)
+    })
+    return success
+  }
+  if (path === '/api/admin/committee') {
+    if (!Array.isArray(data.members) || data.members.length > 30) {
+      throw new RequestError(400, 'Enter at most 30 committee members.')
+    }
+    const members = data.members.map(member => {
+      if (!member || typeof member !== 'object') throw new RequestError(400, 'Check the committee member details.')
+      return { name: field(member, 'name', 120), role: field(member, 'role', 120) }
+    })
+    await transaction(async client => {
+      await client.query(`INSERT INTO executive_committee (singleton, members) VALUES (true,$1)
+        ON CONFLICT (singleton) DO UPDATE SET members = EXCLUDED.members, updated_at = now()`, [JSON.stringify(members)])
+      await audit(client, actor, 'published', 'executive_committee', 'true')
     })
     return success
   }

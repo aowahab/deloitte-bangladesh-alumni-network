@@ -11,6 +11,7 @@ type Post = Item & { content: string; full_name: string; created_at: string }
 type Job = Item & { title: string; organisation: string; location: string | null; application_url: string; deadline: string | null }
 type Event = Item & { title: string; description: string; starts_at: string; ends_at: string | null; location: string | null }
 type Announcement = Item & { title: string; content: string; created_at: string }
+type CommitteeMember = { name: string; role: string }
 type Queue = { registrations: (Item & { full_name: string; email: string })[]; posts: Post[]; jobs: Job[] }
 
 function Page({ title, children, narrow = false }: { title: string; children: ReactNode; narrow?: boolean }) {
@@ -228,6 +229,76 @@ function EventList({ signedIn }: { signedIn: boolean }) {
   </>
 }
 
+export function Committee() {
+  const roster = useRemote<CommitteeMember[]>('/committee')
+  return <Page title="Executive Committee">
+    {(roster.loading || roster.error) && <Message error={roster.error} status="Loading…" />}
+    {roster.value && (roster.value.length ? <ul className="results">
+      {roster.value.map((member, index) => <li key={index}><h2>{member.name}</h2><p>{member.role}</p></li>)}
+    </ul> : <p className="empty">No committee roster has been published yet.</p>)}
+  </Page>
+}
+
+function CommitteeEditor() {
+  const roster = useRemote<CommitteeMember[]>('/committee')
+  if (!roster.value) return <>
+    <Message status="Loading committee…" error={roster.error} />
+    {roster.error && <button className="button" onClick={roster.reload}>Retry</button>}
+  </>
+  return <CommitteeForm initialRoster={roster.value} />
+}
+
+function CommitteeForm({ initialRoster }: { initialRoster: CommitteeMember[] }) {
+  const [members, setMembers] = useState(initialRoster)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+
+  async function publish(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPending(true)
+    setError('')
+    setStatus('')
+    try {
+      await api('/admin/committee', { members })
+      setStatus(members.length ? 'Committee roster published.' : 'Committee roster cleared.')
+    } catch (error) {
+      setError((error as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function update(index: number, property: keyof CommitteeMember, value: string) {
+    setMembers(rows => rows.map((row, rowIndex) => rowIndex === index ? { ...row, [property]: value } : row))
+    setStatus('')
+  }
+
+  return <form className="form panel" onSubmit={publish}>
+    <fieldset disabled={pending}>
+      {members.map((member, index) => <fieldset key={index} className="committee-row">
+        <legend>Committee member {index + 1}</legend>
+        <label>Name<input required value={member.name} maxLength={120}
+          onChange={event => update(index, 'name', event.target.value)} /></label>
+        <label>Position<input required value={member.role} maxLength={120}
+          onChange={event => update(index, 'role', event.target.value)} /></label>
+        <button type="button" className="button secondary" onClick={() => {
+          setMembers(rows => rows.filter((_, rowIndex) => rowIndex !== index))
+          setStatus('')
+        }}>Remove member {index + 1}</button>
+      </fieldset>)}
+      <div className="row-actions">
+        <button type="button" className="button secondary" disabled={members.length >= 30} onClick={() => {
+          setMembers(rows => [...rows, { name: '', role: '' }])
+          setStatus('')
+        }}>Add member</button>
+        <button className="button">{pending ? 'Publishing…' : 'Publish roster'}</button>
+      </div>
+    </fieldset>
+    <Message status={status} error={error} />
+  </form>
+}
+
 export function Admin() {
   const queue = useRemote<Queue>('/admin/queue')
   const [pending, setPending] = useState(false)
@@ -273,6 +344,8 @@ export function Admin() {
         {actions('jobs', job.id, 'approved', 'rejected')}
       </>} />
     </>}
+    <h2>Executive Committee</h2>
+    <CommitteeEditor />
     <h2>Publish an event</h2>
     <Form endpoint="/admin/events" button="Publish event" success="Event published." dates={['start', 'end']}>
       <label>Title<input name="title" required maxLength={160} /></label>

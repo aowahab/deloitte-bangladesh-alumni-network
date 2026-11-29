@@ -2,7 +2,7 @@ import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { Menu, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
-import { Account, Admin, Announcements, Directory, Events, Feed, Jobs, Profile } from './pages'
+import { Account, Admin, Announcements, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
 
 const publicPages = ['Home', 'About', 'Committee', 'Announcements', 'Events', 'Contact']
 
@@ -65,10 +65,17 @@ export default function App() {
   return <Layout user={user} onSignOut={signOut}><Routes>
     <Route path="/" element={<Home />} />
     <Route path="/about" element={<Information title="About the Alumni Network"><p>NUFHAS Alumni connects current and former members of Nurul Faruk Hasan &amp; Co. (Deloitte Bangladesh). Members can share professional opportunities, find fellow alumni, and take part in community events.</p></Information>} />
-    <Route path="/committee" element={<Information title="Executive Committee"><p>Committee details will be published when available.</p></Information>} />
+    <Route path="/committee" element={<Committee />} />
     <Route path="/announcements" element={<Announcements />} />
     <Route path="/events" element={<Events user={user} />} />
-    <Route path="/contact" element={<Information title="Contact"><p>Official contact details will be published when available.</p></Information>} />
+    <Route path="/contact" element={<Information title="Contact">
+      <h2>Alumni enquiries</h2>
+      <p>Use Deloitte Bangladesh’s official contact form and select <strong>Alumni</strong> as the topic.</p>
+      <p><a href="https://www.deloitte.com/bd/en/contact/contact-us.html">Deloitte Bangladesh contact form</a></p>
+      <h2>Nurul Faruk Hasan &amp; Co. office</h2>
+      <address>Vertex Prominent (1st Floor), GA-16/1 Mohakhali, Dhaka 1212, Bangladesh</address>
+      <p><a href="https://www.deloitte.com/bd/en/offices/bangladesh-offices/dhaka.html">Official Dhaka office listing</a></p>
+    </Information>} />
     <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
     <Route path="/signin" element={user ? <Navigate to="/feed" replace /> : <Account mode="signin" onSignIn={session.reload} />} />
     <Route path="/directory" element={protectedPage(<Directory />)} />

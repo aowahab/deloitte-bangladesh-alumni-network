@@ -25,3 +25,6 @@ details .panel { border: 0; margin-bottom: 0; padding: 0; }
 .message { margin-block: .75rem; padding: .65rem .85rem; border-left: 4px solid #438c3a; background: #edf5ee; }
 .message[role="alert"] { border-color: #ad3e29; background: #fff0eb; }
 .preserve { white-space: pre-wrap; }
+
+.form fieldset.committee-row { border-top: 1px solid #dbe4eb; padding-top: .75rem; }
+.committee-row legend { padding-right: .5rem; font-weight: 700; }
