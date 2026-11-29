@@ -1,0 +1,290 @@
+import { hashPassword, readSession, signSession, verifyPassword } from './auth.mjs'
+import { db, transaction } from './db.mjs'
+
+const sessionAge = 7 * 24 * 60 * 60
+const secret = process.env.AUTH_SECRET
+if (!secret || Buffer.byteLength(secret) < 32) throw new Error('AUTH_SECRET must contain at least 32 bytes')
+
+export class RequestError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function field(data, key, max, required = true) {
+  const value = typeof data[key] === 'string' ? data[key].trim() : ''
+  if (value.length > max || (required && !value)) throw new RequestError(400, 'Check the ' + key + ' field.')
+  return value || null
+}
+
+function date(data, key, required = true) {
+  const value = field(data, key, 35, required)
+  if (value && (!/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)))) {
+    throw new RequestError(400, 'Enter a valid date and time.')
+  }
+  return value && new Date(value).toISOString()
+}
+
+async function json(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new RequestError(415, 'Expected JSON.')
+  }
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > 32_768) {
+      req.resume()
+      throw new RequestError(413, 'Request is too large.')
+    }
+    chunks.push(chunk)
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString())
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
+    return data
+  } catch {
+    throw new RequestError(400, 'Invalid request.')
+  }
+}
+
+function setSession(res, id) {
+  const token = id ? signSession(id, secret) : ''
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+  res.setHeader('Set-Cookie', 'alumni_session=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (id ? sessionAge : 0) + secure)
+}
+
+const list = async (sql, params = []) => (await db.query(sql, params)).rows
+const success = { ok: true }
+
+async function audit(client, actor, action, type, id) {
+  await client.query('INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,$3,$4)', [actor, action, type, id])
+}
+
+export async function api(req, res, url) {
+  const { pathname: path } = url
+  const method = req.method
+  if (method !== 'GET' && method !== 'POST') throw new RequestError(405, 'Method not allowed.')
+  if (method === 'POST' && req.headers.origin !== process.env.APP_ORIGIN) {
+    throw new RequestError(403, 'Invalid request origin.')
+  }
+
+  if (path === '/api/health' && method === 'GET') {
+    await db.query('SELECT 1')
+    return success
+  }
+  if (path === '/api/events' && method === 'GET') {
+    return list("SELECT id, title, description, starts_at, ends_at, location, capacity FROM events WHERE status = 'published' AND starts_at > now() ORDER BY starts_at LIMIT 100")
+  }
+  if (path === '/api/committee' && method === 'GET') {
+    return (await list('SELECT members FROM executive_committee WHERE singleton'))[0]?.members ?? []
+  }
+  if (path === '/api/announcements' && method === 'GET') {
+    return list('SELECT id, title, content, created_at FROM announcements ORDER BY created_at DESC LIMIT 100')
+  }
+  if (path === '/api/register' && method === 'POST') {
+    const data = await json(req)
+    const email = field(data, 'email', 254).toLowerCase()
+    const name = field(data, 'name', 120)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RequestError(400, 'Enter a valid email address.')
+    if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
+      throw new RequestError(400, 'Use a password between 12 and 128 characters.')
+    }
+    const passwordHash = await hashPassword(data.password)
+    await transaction(async client => {
+      const { rows: [user] } = await client.query('INSERT INTO users (email, password_hash) VALUES ($1,$2) ON CONFLICT (email) DO NOTHING RETURNING id', [email, passwordHash])
+      if (!user) return
+      await client.query('INSERT INTO member_profiles (user_id, full_name) VALUES ($1,$2)', [user.id, name])
+      await client.query('INSERT INTO registration_requests (user_id) VALUES ($1)', [user.id])
+    })
+    return success
+  }
+  if (path === '/api/signin' && method === 'POST') {
+    const data = await json(req)
+    const email = field(data, 'email', 254).toLowerCase()
+    const password = typeof data.password === 'string' ? data.password : ''
+    const [user] = await list('SELECT id, password_hash, status FROM users WHERE email = $1 AND deleted_at IS NULL', [email])
+    if (password.length > 128 || !await verifyPassword(password, user?.password_hash)) {
+      throw new RequestError(401, 'Email or password is incorrect.')
+    }
+    if (user.status !== 'verified') throw new RequestError(403, user.status === 'pending' ? 'Your registration is awaiting review.' : 'Your membership is inactive.')
+    const { rows: [session] } = await db.query("INSERT INTO sessions (user_id, expires_at) VALUES ($1,now() + interval '7 days') RETURNING id", [user.id])
+    setSession(res, session.id)
+    return success
+  }
+
+  const sessionId = readSession(req.headers.cookie, secret)
+  if (path === '/api/signout' && method === 'POST') {
+    if (sessionId) await db.query('UPDATE sessions SET revoked_at = now() WHERE id = $1', [sessionId])
+    setSession(res, null)
+    return success
+  }
+
+  const [user] = sessionId ? await list(`SELECT u.id, u.role, p.full_name
+    FROM sessions s JOIN users u ON u.id = s.user_id JOIN member_profiles p ON p.user_id = u.id
+    WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+    AND u.status = 'verified' AND u.deleted_at IS NULL`, [sessionId]) : []
+  if (path === '/api/me' && method === 'GET') return user ?? null
+  if (!user) throw new RequestError(401, 'Sign in to continue.')
+
+  if (path === '/api/profile') {
+    if (method === 'GET') {
+      return (await list('SELECT full_name, current_organisation, current_designation, city, country, directory_visible FROM member_profiles WHERE user_id = $1', [user.id]))[0]
+    }
+    const data = await json(req)
+    await db.query(`UPDATE member_profiles SET full_name = $2, current_organisation = $3, current_designation = $4,
+      city = $5, country = $6, directory_visible = $7, updated_at = now() WHERE user_id = $1`,
+    [user.id, field(data, 'name', 120), field(data, 'organisation', 120, false), field(data, 'designation', 120, false),
+      field(data, 'city', 100, false), field(data, 'country', 100, false), data.visible === true])
+    return success
+  }
+  if (path === '/api/directory' && method === 'GET') {
+    const search = (url.searchParams.get('q') ?? '').trim().slice(0, 100).toLowerCase()
+    return list(`SELECT p.user_id AS id, p.full_name, p.current_organisation, p.current_designation, p.city, p.country
+      FROM member_profiles p JOIN users u ON u.id = p.user_id
+      WHERE p.directory_visible AND u.status = 'verified' AND u.deleted_at IS NULL
+      AND strpos(lower(concat_ws(' ', p.full_name, p.current_organisation, p.current_designation, p.city, p.country)), $1) > 0
+      ORDER BY p.full_name, p.user_id LIMIT 100`, [search])
+  }
+  if (path === '/api/feed') {
+    if (method === 'GET') {
+      return list(`SELECT posts.id, posts.content, posts.created_at, p.full_name FROM posts
+        JOIN member_profiles p ON p.user_id = posts.author_id
+        WHERE posts.status = 'published' ORDER BY posts.created_at DESC LIMIT 100`)
+    }
+    const data = await json(req)
+    await db.query('INSERT INTO posts (author_id, content) VALUES ($1,$2)', [user.id, field(data, 'content', 5000)])
+    return success
+  }
+  if (path === '/api/jobs') {
+    if (method === 'GET') {
+      return list(`SELECT id, title, organisation, location, application_url, deadline
+        FROM job_postings WHERE status = 'approved' AND (deadline IS NULL OR deadline > now())
+        ORDER BY created_at DESC LIMIT 100`)
+    }
+    const data = await json(req)
+    const application = field(data, 'application', 2000)
+    try {
+      const url = new URL(application)
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error()
+    } catch {
+      throw new RequestError(400, 'Enter a valid HTTPS application link.')
+    }
+    await db.query(`INSERT INTO job_postings (poster_id, title, organisation, location, application_url, deadline)
+      VALUES ($1,$2,$3,$4,$5,$6)`, [user.id, field(data, 'title', 160), field(data, 'organisation', 120),
+      field(data, 'location', 120, false), application, date(data, 'deadline', false)])
+    return success
+  }
+  if (path === '/api/rsvps' && method === 'GET') {
+    return list("SELECT event_id AS id FROM event_registrations WHERE user_id = $1 AND rsvp_status = 'registered'", [user.id])
+  }
+  const rsvp = /^\/api\/events\/([a-f0-9-]{36})\/rsvp$/.exec(path)
+  if (rsvp && method === 'POST') {
+    const data = await json(req)
+    if (typeof data.attending !== 'boolean') throw new RequestError(400, 'Select an RSVP response.')
+    await transaction(async client => {
+      const id = rsvp[1]
+      const { rows: [event] } = await client.query("SELECT capacity FROM events WHERE id::text = $1 AND status = 'published' AND starts_at > now() FOR UPDATE", [id])
+      if (!event) throw new RequestError(404, 'Event is unavailable.')
+      if (!data.attending) {
+        await client.query("UPDATE event_registrations SET rsvp_status = 'cancelled' WHERE event_id = $1 AND user_id = $2 AND rsvp_status = 'registered'", [id, user.id])
+        return
+      }
+      const { rows: [count] } = await client.query(`SELECT count(*)::int AS total FROM event_registrations
+        WHERE event_id = $1 AND user_id <> $2 AND rsvp_status IN ('registered', 'attended')`, [id, user.id])
+      if (event.capacity && count.total >= event.capacity) throw new RequestError(409, 'This event is full.')
+      await client.query(`INSERT INTO event_registrations (event_id, user_id) VALUES ($1,$2)
+        ON CONFLICT (event_id, user_id) DO UPDATE SET rsvp_status = 'registered'
+        WHERE event_registrations.rsvp_status IN ('cancelled', 'waitlisted')`, [id, user.id])
+    })
+    return success
+  }
+
+  if (path.startsWith('/api/admin/')) {
+    if (!['admin', 'super_admin'].includes(user.role)) throw new RequestError(403, 'Admin access is required.')
+    return admin(req, path, user.id)
+  }
+  throw new RequestError(404, 'Page not found.')
+}
+
+const moderation = {
+  registrations: { table: 'registration_requests', column: 'decision', states: ['approved', 'rejected'] },
+  posts: { table: 'posts', column: 'status', states: ['published', 'removed'] },
+  jobs: { table: 'job_postings', column: 'status', states: ['approved', 'rejected'] },
+}
+
+async function admin(req, path, actor) {
+  if (path === '/api/admin/queue' && req.method === 'GET') {
+    const [registrations, posts, jobs] = await Promise.all([
+      list(`SELECT r.id, p.full_name, u.email FROM registration_requests r
+        JOIN users u ON u.id = r.user_id JOIN member_profiles p ON p.user_id = u.id
+        WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL ORDER BY r.created_at LIMIT 100`),
+      list("SELECT id, content FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
+      list("SELECT id, title, organisation, application_url FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
+    ])
+    return { registrations, posts, jobs }
+  }
+  if (req.method !== 'POST') throw new RequestError(404, 'Page not found.')
+  const data = await json(req)
+  if (path === '/api/admin/events') {
+    const capacity = data.capacity === '' ? null : Number(data.capacity)
+    if (capacity !== null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 100_000)) {
+      throw new RequestError(400, 'Enter a capacity between 1 and 100,000.')
+    }
+    const start = date(data, 'start')
+    const end = date(data, 'end', false)
+    if (Date.parse(start) <= Date.now() || (end && end <= start)) throw new RequestError(400, 'Check the event start and end times.')
+    await transaction(async client => {
+      const { rows: [event] } = await client.query(`INSERT INTO events (title, description, starts_at, ends_at, location, capacity, status, created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,'published',$7) RETURNING id`, [field(data, 'title', 160), field(data, 'description', 5000),
+        start, end, field(data, 'location', 160, false), capacity, actor])
+      await audit(client, actor, 'published', 'events', event.id)
+    })
+    return success
+  }
+  if (path === '/api/admin/committee') {
+    if (!Array.isArray(data.members) || data.members.length > 30) {
+      throw new RequestError(400, 'Enter at most 30 committee members.')
+    }
+    const members = data.members.map(member => {
+      if (!member || typeof member !== 'object') throw new RequestError(400, 'Check the committee member details.')
+      return { name: field(member, 'name', 120), role: field(member, 'role', 120) }
+    })
+    await transaction(async client => {
+      await client.query(`INSERT INTO executive_committee (singleton, members) VALUES (true,$1)
+        ON CONFLICT (singleton) DO UPDATE SET members = EXCLUDED.members, updated_at = now()`, [JSON.stringify(members)])
+      await audit(client, actor, 'published', 'executive_committee', 'true')
+    })
+    return success
+  }
+  if (path === '/api/admin/announcements') {
+    await transaction(async client => {
+      const { rows: [announcement] } = await client.query('INSERT INTO announcements (title, content, created_by) VALUES ($1,$2,$3) RETURNING id',
+        [field(data, 'title', 160), field(data, 'content', 5000), actor])
+      await audit(client, actor, 'published', 'announcements', announcement.id)
+    })
+    return success
+  }
+  const match = /^\/api\/admin\/(registrations|posts|jobs)\/([a-f0-9-]{36})$/.exec(path)
+  if (!match) throw new RequestError(404, 'Page not found.')
+  const [, type, id] = match
+  const { table, column, states } = moderation[type]
+  if (!states.includes(data.state)) throw new RequestError(400, 'Choose an available action.')
+  await transaction(async client => {
+    if (type === 'registrations') {
+      const { rows: [request] } = await client.query(`UPDATE registration_requests SET decision = $2, reviewer_id = $3, decided_at = now()
+        WHERE id::text = $1 AND decision = 'pending' RETURNING user_id`, [id, data.state, actor])
+      if (!request) throw new RequestError(409, 'This registration has already been reviewed.')
+      const status = data.state === 'approved' ? 'verified' : 'rejected'
+      const result = await client.query("UPDATE users SET status = $2, updated_at = now() WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL", [request.user_id, status])
+      if (!result.rowCount) throw new RequestError(409, 'This membership has already changed.')
+      await client.query('UPDATE member_profiles SET member_status = $2, updated_at = now() WHERE user_id = $1', [request.user_id, status])
+    } else {
+      const result = await client.query(`UPDATE ${table} SET ${column} = $2 WHERE id::text = $1 AND ${column} = 'pending'`, [id, data.state])
+      if (!result.rowCount) throw new RequestError(409, 'This submission has already been reviewed.')
+    }
+    await audit(client, actor, data.state, type, id)
+  })
+  return success
+}
