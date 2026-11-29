@@ -99,6 +99,24 @@ export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSig
   </Page>
 }
 
+export function AdminSetup() {
+  const [token] = useState(() => window.location.hash.slice(1))
+  const [complete, setComplete] = useState(false)
+  return <Page title="Set up administrator access" narrow>
+    {complete ? <p role="status">Password saved. <Link to="/signin">Sign in</Link></p> :
+      /^[a-f0-9]{64}$/.test(token)
+        ? <Form endpoint="/admin-setup" button="Set password" onSaved={() => {
+          window.history.replaceState(null, '', window.location.pathname)
+          setComplete(true)
+        }}>
+          <input type="hidden" name="token" value={token} />
+          <label>New password<input required name="password" type="password" minLength={12} maxLength={128}
+            autoComplete="new-password" /></label>
+        </Form>
+        : <p role="alert">This setup link is invalid or expired.</p>}
+  </Page>
+}
+
 export function Profile() {
   const profile = useRemote<Omit<Member, 'id'> & { directory_visible: boolean }>('/profile')
   const value = profile.value

@@ -2,7 +2,7 @@ import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { Menu, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
-import { Account, Admin, Announcements, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
+import { Account, Admin, AdminSetup, Announcements, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
 
 const publicPages = ['Home', 'About', 'Committee', 'Announcements', 'Events', 'Contact']
 
@@ -77,6 +77,7 @@ export default function App() {
       <p><a href="https://www.deloitte.com/bd/en/offices/bangladesh-offices/dhaka.html">Official Dhaka office listing</a></p>
     </Information>} />
     <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
+    <Route path="/admin-setup" element={<AdminSetup />} />
     <Route path="/signin" element={user ? <Navigate to="/feed" replace /> : <Account mode="signin" onSignIn={session.reload} />} />
     <Route path="/directory" element={protectedPage(<Directory />)} />
     <Route path="/feed" element={protectedPage(<Feed />)} />

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+import pg from 'pg'
 import { setTimeout } from 'node:timers/promises'
 
 test('member approval, community, jobs, and concurrent event registration', { timeout: 30_000 }, async t => {
@@ -49,6 +50,29 @@ test('member approval, community, jobs, and concurrent event registration', { ti
     }
   }
   const { cookie: adminCookie } = await request('/signin', { data: { email: admin, password } })
+  const setupEmail = 'setup-' + tag + '@example.test'
+  const setupToken = randomBytes(32).toString('hex')
+  const setupHash = createHash('sha256').update(setupToken).digest('hex')
+  const client = new pg.Client({ connectionString: database })
+  await client.connect()
+  try {
+    await client.query(`WITH new_admin AS (
+      INSERT INTO users (email, password_hash, role) VALUES ($1,'setup_pending','admin') RETURNING id
+    ), profile AS (
+      INSERT INTO member_profiles (user_id, full_name) SELECT id, 'Invited admin' FROM new_admin
+    )
+    INSERT INTO password_resets (user_id, token_hash, expires_at)
+    SELECT id, $2, now() + interval '1 hour' FROM new_admin`, [setupEmail, setupHash])
+  } finally {
+    await client.end()
+  }
+  await request('/signin', { data: { email: setupEmail, password }, status: 401 })
+  const activations = await Promise.all([1, 2].map(() =>
+    request('/admin-setup', { data: { token: setupToken, password }, status: null })))
+  assert.deepEqual(activations.map(item => item.status).sort(), [200, 400])
+  const invited = await request('/signin', { data: { email: setupEmail, password } })
+  await request('/admin/queue', { cookie: invited.cookie })
+
   await request('/directory', { status: 401 })
   await request('/register', { data: { email: member, password, name: tag }, from: 'https://other.example', status: 403 })
   await Promise.all([1, 2].map(() => request('/register', { data: { email: member, password, name: tag } })))
