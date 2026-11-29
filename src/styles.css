@@ -161,3 +161,11 @@ details .panel { border: 0; margin-bottom: 0; padding: 0; }
 .report-form .form { color: var(--ink); }
 .report-status { color: var(--muted); font-size: .88rem; }
 .report-quote { border-left: 3px solid var(--line); padding-left: .8rem; }
+
+.application-steps { display: flex; flex-wrap: wrap; gap: .6rem; margin-block: 1.2rem; }
+.application-steps li { border: 1px solid var(--line); border-radius: 6px; padding: .45rem .65rem; font-size: .85rem; }
+.application-steps li[aria-current] { color: var(--green); background: #e8eedc; font-weight: 700; }
+.application-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .8rem; margin-block: .7rem; }
+.application-details dt { color: var(--muted); font-size: .9rem; }
+.application-details dd { overflow-wrap: anywhere; }
+@media (max-width: 450px) { .application-details { grid-template-columns: 1fr; } }

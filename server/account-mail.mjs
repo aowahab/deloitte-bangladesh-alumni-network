@@ -85,6 +85,6 @@ export async function redeemAccountLink(token, purpose, password, email) {
     await client.query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [link.user_id])
     await client.query(`INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,'users',$1::uuid::text)`,
       [link.user_id, purpose === 'verify' ? 'verified_email' : 'reset_password'])
-    return true
+    return link.user_id
   })
 }

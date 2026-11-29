@@ -197,7 +197,9 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
     })
     const value = await res.json()
     assert.equal(res.status, status, path + ' ' + JSON.stringify(value))
-    return { value, cookie: res.headers.get('set-cookie')?.split(';')[0] }
+    const cookies = res.headers.getSetCookie()
+    return { value, cookie: cookies.find(item => item.startsWith('alumni_session='))?.split(';')[0],
+      applicationCookie: cookies.find(item => item.startsWith('alumni_application='))?.split(';')[0] }
   }
   for (let n = 0; ; n++) {
     try {
@@ -219,12 +221,30 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   await send('/email/request', { email: member, purpose: 'verify' })
   assert.equal(messages.length, 1)
   await send('/email/redeem', { token: verify, password, purpose: 'reset' }, 400)
-  await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member })
+  const verified = await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member })
+  assert.equal(verified.value.applicationRequired, true)
+  assert.ok(verified.applicationCookie)
   await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member }, 400)
-  await send('/signin', { email: member, password }, 403)
+  await send('/application', null, 401)
+  const resumed = await send('/signin', { email: member, password })
+  assert.equal(resumed.value.applicationRequired, true)
+  const applicant = resumed.applicationCookie
+  await send('/directory', null, 401, applicant)
+  await send('/admin/audit', null, 401, applicant)
+  assert.equal((await send('/application', null, 200, applicant)).value.submitted_at, null)
+  assert.equal((await queue()).some(row => row.email === member), false)
+
+  const details = { affiliation: 'former_employee', startYear: '2020', endYear: '2023', role: 'Audit', confirm: 'on' }
+  await send('/application', { ...details, endYear: '2019' }, 400, applicant)
+  await Promise.all([1, 2].map(() => send('/application', details, 200, applicant)))
+  const submitted = (await send('/application', null, 200, applicant)).value
+  assert.ok(submitted.submitted_at)
+  assert.equal(submitted.decision, 'pending')
   const registration = (await queue()).find(row => row.email === member)
-  assert.ok(registration)
+  assert.equal(registration?.application?.role, 'Audit')
   await send('/admin/registrations/' + registration.id, { state: 'approved' }, 200, adminCookie)
+  assert.equal((await send('/application', null, 200, applicant)).value.decision, 'approved')
+  await send('/directory', null, 401, applicant)
   const { cookie } = await send('/signin', { email: member, password })
   await send('/email/request', { email: admin, purpose: 'reset' })
   await send('/email/request', { email: 'unknown@example.test', purpose: 'reset' })

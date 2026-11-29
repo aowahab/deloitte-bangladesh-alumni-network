@@ -51,10 +51,45 @@ async function json(req) {
   }
 }
 
-function setSession(res, id) {
-  const token = id ? signSession(id, secret) : ''
+const applicationCookie = 'alumni_application'
+const applicationSecret = secret + ':application'
+
+function setSession(res, id, application = false) {
+  const cookie = application ? applicationCookie : 'alumni_session'
+  const token = id ? signSession(id, application ? applicationSecret : secret) : ''
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
-  res.setHeader('Set-Cookie', 'alumni_session=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (id ? sessionAge : 0) + secure)
+  res.appendHeader('Set-Cookie', cookie + '=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (id ? sessionAge : 0) + secure)
+}
+
+async function applicantSession(userId, passwordHash = null) {
+  const { rows: [session] } = await db.query(`WITH applicant AS (
+    SELECT u.id FROM users u JOIN registration_requests r ON r.user_id = u.id
+    WHERE u.id = $1 AND u.role = 'member' AND u.status = 'pending' AND u.email_verified_at IS NOT NULL
+      AND u.deleted_at IS NULL AND r.application_required AND r.decision = 'pending'
+      AND ($2::text IS NULL OR u.password_hash = $2) FOR UPDATE OF u
+  )
+  INSERT INTO sessions (user_id, expires_at) SELECT id, now() + interval '7 days' FROM applicant RETURNING id`,
+  [userId, passwordHash])
+  return session?.id
+}
+
+function membershipApplication(data) {
+  const affiliation = field(data, 'affiliation', 40)
+  if (!['current_employee', 'former_employee', 'current_articled_student', 'former_articled_student'].includes(affiliation)) {
+    throw new RequestError(400, 'Select your relationship with NUFHAS.')
+  }
+  const start = field(data, 'startYear', 4)
+  const end = affiliation.startsWith('former_') ? field(data, 'endYear', 4) : null
+  const largest = new Date().getUTCFullYear()
+  if (!/^\d{4}$/.test(start) || Number(start) < 1900 || Number(start) > largest
+    || (end && (!/^\d{4}$/.test(end) || Number(end) < Number(start) || Number(end) > largest))) {
+    throw new RequestError(400, 'Check the years you were with NUFHAS.')
+  }
+  if (data.confirm !== 'on') throw new RequestError(400, 'Confirm that the information is accurate.')
+  return {
+    affiliation, startYear: Number(start), endYear: end ? Number(end) : null,
+    role: field(data, 'role', 120), note: field(data, 'note', 1000, false),
+  }
 }
 
 const list = async (sql, params = []) => (await db.query(sql, params)).rows
@@ -107,10 +142,18 @@ export async function api(req, res, url) {
     const isOtp = data.purpose === 'verify' && typeof data.token === 'string' && /^[0-9]{6}$/.test(data.token)
     const email = isOtp ? field(data, 'email', 254).toLowerCase() : undefined
     const validLink = ['verify', 'reset'].includes(data.purpose) && typeof data.token === 'string' && /^[a-f0-9]{64}$/.test(data.token)
-    if (!(isOtp || validLink) || !await redeemAccountLink(data.token, data.purpose, data.password, email)) {
+    const redeemedUser = isOtp || validLink
+      ? await redeemAccountLink(data.token, data.purpose, data.password, email) : null
+    if (!redeemedUser) {
       throw new RequestError(400, isOtp ? 'This code is invalid or expired. Request a new code if needed.' : 'This link is invalid or expired.')
     }
     setSession(res, null)
+    const application = data.purpose === 'verify' ? await applicantSession(redeemedUser) : null
+    if (application) {
+      setSession(res, application, true)
+      return { ...success, applicationRequired: true }
+    }
+    setSession(res, null, true)
     return success
   }
   if (path === '/api/admin-setup' && method === 'POST') {
@@ -151,7 +194,7 @@ export async function api(req, res, url) {
         [email, passwordHash, mailEnabled])
       if (!user) return false
       await client.query('INSERT INTO member_profiles (user_id, full_name) VALUES ($1,$2)', [user.id, name])
-      await client.query('INSERT INTO registration_requests (user_id) VALUES ($1)', [user.id])
+      await client.query('INSERT INTO registration_requests (user_id, application_required) VALUES ($1,$2)', [user.id, mailEnabled])
       return true
     })
     if (created && mailEnabled) await issueAccountLink(email, 'verify')
@@ -166,6 +209,14 @@ export async function api(req, res, url) {
       throw new RequestError(401, 'Email or password is incorrect.')
     }
     if (user.email_verification_required && !user.email_verified_at) throw new RequestError(403, 'Verify your email to continue.')
+    if (user.status === 'pending') {
+      const application = await applicantSession(user.id, user.password_hash)
+      if (application) {
+        setSession(res, null)
+        setSession(res, application, true)
+        return { ...success, applicationRequired: true }
+      }
+    }
     if (user.status !== 'verified') throw new RequestError(403, user.status === 'pending' ? 'Your registration is awaiting review.' : 'Your membership is inactive.')
     const { rows: [session] } = await db.query(`WITH current_user_row AS (
       SELECT id FROM users WHERE id = $1 AND password_hash = $2 AND status = 'verified' AND deleted_at IS NULL FOR UPDATE
@@ -173,13 +224,36 @@ export async function api(req, res, url) {
       SELECT id, now() + interval '7 days' FROM current_user_row RETURNING id`, [user.id, user.password_hash])
     if (!session) throw new RequestError(401, 'Email or password is incorrect.')
     setSession(res, session.id)
+    setSession(res, null, true)
     return success
   }
 
   const sessionId = readSession(req.headers.cookie, secret)
+  const applicationId = readSession(req.headers.cookie, applicationSecret, applicationCookie)
   if (path === '/api/signout' && method === 'POST') {
-    if (sessionId) await db.query('UPDATE sessions SET revoked_at = now() WHERE id = $1', [sessionId])
+    const ids = [sessionId, applicationId].filter(Boolean)
+    if (ids.length) await db.query('UPDATE sessions SET revoked_at = now() WHERE id = ANY($1::uuid[])', [ids])
     setSession(res, null)
+    setSession(res, null, true)
+    return success
+  }
+
+  if (path === '/api/application') {
+    const [applicant] = applicationId ? await list(`SELECT u.id, p.full_name, r.decision, r.submitted_at
+      FROM sessions s JOIN users u ON u.id = s.user_id JOIN member_profiles p ON p.user_id = u.id
+      JOIN registration_requests r ON r.user_id = u.id WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+      AND u.deleted_at IS NULL AND u.role = 'member' AND u.status IN ('pending','verified','rejected')
+      AND u.email_verified_at IS NOT NULL AND r.application_required`,
+      [applicationId]) : []
+    if (!applicant) throw new RequestError(401, 'Sign in to open your application.')
+    if (method === 'GET') return { full_name: applicant.full_name, decision: applicant.decision, submitted_at: applicant.submitted_at }
+    if (applicant.decision !== 'pending' || applicant.submitted_at) return success
+    const details = membershipApplication(await json(req))
+    await transaction(async client => {
+      const { rows: [entry] } = await client.query(`UPDATE registration_requests SET application = $2, submitted_at = now()
+        WHERE user_id = $1 AND decision = 'pending' AND submitted_at IS NULL RETURNING id`, [applicant.id, JSON.stringify(details)])
+      if (entry) await audit(client, applicant.id, 'submitted', 'registrations', entry.id)
+    })
     return success
   }
 
@@ -307,9 +381,9 @@ async function admin(req, url, actor) {
   }
   if (path === '/api/admin/queue' && req.method === 'GET') {
     const [registrations, posts, jobs, reports] = await Promise.all([
-      list(`SELECT r.id, p.full_name, u.email FROM registration_requests r
+      list(`SELECT r.id, p.full_name, u.email, r.application FROM registration_requests r
         JOIN users u ON u.id = r.user_id JOIN member_profiles p ON p.user_id = u.id
-        WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL AND (NOT u.email_verification_required OR u.email_verified_at IS NOT NULL) ORDER BY r.created_at LIMIT 100`),
+        WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL AND (NOT u.email_verification_required OR u.email_verified_at IS NOT NULL) AND (NOT r.application_required OR r.submitted_at IS NOT NULL) ORDER BY r.created_at LIMIT 100`),
       list("SELECT id, content FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list("SELECT id, title, organisation, application_url FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list(`SELECT r.id, r.reason, r.details, r.created_at, p.content, author.full_name AS author_name
@@ -388,7 +462,7 @@ async function admin(req, url, actor) {
   await transaction(async client => {
     if (type === 'registrations') {
       const { rows: [request] } = await client.query(`UPDATE registration_requests SET decision = $2, reviewer_id = $3, decided_at = now()
-        WHERE id::text = $1 AND decision = 'pending' RETURNING user_id`, [id, data.state, actor])
+        WHERE id::text = $1 AND decision = 'pending' AND (NOT application_required OR submitted_at IS NOT NULL) RETURNING user_id`, [id, data.state, actor])
       if (!request) throw new RequestError(409, 'This registration has already been reviewed.')
       const status = data.state === 'approved' ? 'verified' : 'rejected'
       const result = await client.query("UPDATE users SET status = $2, updated_at = now() WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL AND (NOT email_verification_required OR email_verified_at IS NOT NULL)", [request.user_id, status])

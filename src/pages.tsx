@@ -17,7 +17,16 @@ type Announcement = Item & { title: string; content: string; created_at: string 
 type CommitteeMember = { name: string; role: string }
 type ReportReason = 'harassment' | 'spam' | 'privacy' | 'other'
 type Report = Item & { reason: ReportReason; details: string | null; created_at: string; content: string; author_name: string }
-type Queue = { registrations: (Item & { full_name: string; email: string })[]; posts: Post[]; jobs: Job[]; reports: Report[] }
+const affiliations = {
+  current_employee: 'Current employee',
+  former_employee: 'Former employee',
+  current_articled_student: 'Current articled student',
+  former_articled_student: 'Former articled student',
+}
+type Affiliation = keyof typeof affiliations
+type ApplicationDetails = { affiliation: Affiliation; startYear: number; endYear: number | null; role: string; note: string | null }
+type ApplicationStatus = { full_name: string; decision: 'pending' | 'approved' | 'rejected'; submitted_at: string | null }
+type Queue = { registrations: (Item & { full_name: string; email: string; application: ApplicationDetails | null })[]; posts: Post[]; jobs: Job[]; reports: Report[] }
 
 const reportLabels: Record<ReportReason, string> = {
   harassment: 'Harassment or abuse',
@@ -58,7 +67,7 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
   children: ReactNode
   button: string
   success?: string
-  onSaved?: (data: Record<string, unknown>) => void | Promise<void>
+  onSaved?: (data: Record<string, unknown>, result: { applicationRequired?: boolean }) => void | Promise<void>
   dates?: string[]
   reset?: boolean
 }) {
@@ -76,10 +85,10 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
     try {
       for (const key of dates) data[key] = instant(typeof data[key] === 'string' ? data[key] : undefined)
       if (data.visible === 'on') data.visible = true
-      await api(endpoint, data)
+      const result = await api<{ applicationRequired?: boolean }>(endpoint, data)
       if (reset) form.reset()
       setStatus(success ?? '')
-      await onSaved?.(data)
+      await onSaved?.(data, result)
     } catch (error) {
       setError((error as Error).message)
     } finally {
@@ -111,7 +120,10 @@ export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSig
       success={registering ? verifyOnRegister ? 'Check your inbox for a code, then open Verify email to enter it. The code expires in 70 seconds.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
       onSaved={verifyOnRegister ? data => {
         void navigate('/verify-email', { state: { registrationEmail: data.email } })
-      } : onSignIn}>
+      } : (_data, result) => {
+        if (result.applicationRequired) void navigate('/application', { replace: true })
+        else onSignIn?.()
+      }}>
       {registering && <label>Full name<input required name="name" maxLength={120} autoComplete="name" /></label>}
       <label>Email address<input required type="email" name="email" maxLength={254} autoComplete={registering ? 'email' : 'username'} /></label>
       {!verifyOnRegister && <label>Password<input required name="password" type="password" minLength={registering ? 12 : undefined} maxLength={128}
@@ -126,18 +138,24 @@ export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSig
 }
 
 export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
+  const navigate = useNavigate()
   const [token] = useState(() => window.location.hash.slice(1))
   const [complete, setComplete] = useState(false)
   const verifying = purpose === 'verify'
   const location = useLocation()
   const initialEmail = typeof location.state?.registrationEmail === 'string' ? location.state.registrationEmail : ''
   const mail = useRemote<{ enabled: boolean }>('/account-email')
+  function finish(_data: Record<string, unknown>, result: { applicationRequired?: boolean }) {
+    if (result.applicationRequired) {
+      void navigate('/application', { replace: true })
+      return
+    }
+    window.history.replaceState(null, '', window.location.pathname)
+    setComplete(true)
+  }
   return <Page title={verifying ? 'Verify your email' : 'Reset your password'} narrow>
     {complete ? <p role="status">{verifying ? 'Email verified and password set.' : 'Password reset.'} <Link to="/signin">Sign in</Link></p> :
-      /^[a-f0-9]{64}$/.test(token) ? <><Form endpoint="/email/redeem" button="Save new password" onSaved={() => {
-        window.history.replaceState(null, '', window.location.pathname)
-        setComplete(true)
-      }}>
+      /^[a-f0-9]{64}$/.test(token) ? <><Form endpoint="/email/redeem" button="Save new password" onSaved={finish}>
         <input type="hidden" name="token" value={token} />
         <input type="hidden" name="purpose" value={purpose} />
         <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
@@ -146,7 +164,7 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
         {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ? <>
           {verifying && <>
             <p className="page-intro">Enter the six-digit code sent to your email. It expires after 70 seconds.</p>
-            <Form endpoint="/email/redeem" button="Verify email and set password" onSaved={() => setComplete(true)}>
+            <Form endpoint="/email/redeem" button="Verify email and set password" onSaved={finish}>
               <input type="hidden" name="purpose" value="verify" />
               <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" defaultValue={initialEmail} /></label>
               <label>Verification code<input required name="token" inputMode="numeric" autoComplete="one-time-code"
@@ -163,6 +181,66 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
           </Form>
         </> : <p role="status">Account email is unavailable. <Link to="/contact">Contact the alumni team</Link>.</p>}
       </>}
+  </Page>
+}
+
+export function MembershipApplication() {
+  const navigate = useNavigate()
+  const application = useRemote<ApplicationStatus>('/application')
+  const [affiliation, setAffiliation] = useState('')
+  const [error, setError] = useState('')
+  const value = application.value
+  const currentYear = new Date().getFullYear()
+
+  async function leave() {
+    try {
+      await api('/signout', {})
+      void navigate('/', { replace: true })
+    } catch (err) {
+      setError((err as Error).message)
+    }
+  }
+
+  return <Page title="Membership application" narrow>
+    <Message error={error} />
+    {application.loading ? <Message status="Loading your application…" /> : application.error ? <>
+      <Message error={application.error} />
+      <p><Link to="/signin">Sign in to continue</Link></p>
+    </> : value && <>
+      <ol className="application-steps" aria-label="Membership progress">
+        <li>Email verified</li>
+        <li aria-current={!value.submitted_at ? 'step' : undefined}>{value.submitted_at ? 'Application submitted' : 'Complete application'}</li>
+        <li aria-current={value.submitted_at && value.decision === 'pending' ? 'step' : undefined}>
+          {value.decision === 'approved' ? 'Approved' : value.decision === 'rejected' ? 'Not approved' : 'Admin review'}
+        </li>
+      </ol>
+      {value.decision === 'approved' ? <>
+        <p className="page-intro">Your application was approved. Sign in to open the member hub.</p>
+        <Link className="button" to="/signin">Sign in</Link>
+      </> : value.decision === 'rejected' ? <>
+        <p className="page-intro">Your application was not approved. Contact the alumni team if you have a question.</p>
+        <Link to="/contact">Contact the alumni team</Link>
+      </> : value.submitted_at ? <>
+        <p className="page-intro">Your application was submitted on {formatDate(value.submitted_at)} and is awaiting review.</p>
+        <button className="button secondary" type="button" onClick={application.reload}>Check status</button>
+      </> : <>
+        <p className="page-intro">{value.full_name}, tell us how you were part of NUFHAS so the alumni team can review your membership.</p>
+        <Form endpoint="/application" button="Submit membership application" onSaved={() => application.reload()}>
+          <label>Relationship with NUFHAS<select name="affiliation" required value={affiliation}
+            onChange={event => setAffiliation(event.target.value)}>
+            <option value="">Select your relationship</option>
+            {Object.entries(affiliations).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
+          <label>Start year<input name="startYear" required type="number" min={1900} max={currentYear} step={1} /></label>
+          {affiliation.startsWith('former_') && <label>End year<input name="endYear" required type="number" min={1900} max={currentYear} step={1} /></label>}
+          <label>Role or department at NUFHAS<input name="role" maxLength={120} required /></label>
+          <label>Additional context for the reviewer (optional)<textarea name="note" maxLength={1000} rows={3} /></label>
+          <p className="page-intro">These details are for membership review. Leave out staff IDs, client names and confidential documents.</p>
+          <label className="check"><input type="checkbox" name="confirm" required /> I confirm these details are accurate.</label>
+        </Form>
+      </>}
+      <p><button className="button secondary" type="button" onClick={() => void leave()}>Sign out of application</button></p>
+    </>}
   </Page>
 }
 
@@ -473,7 +551,14 @@ export function Admin() {
     {queue.value && <>
       <h2>Registration requests</h2>
       <Results data={{ ...queue, value: queue.value.registrations }} empty="No registrations awaiting review." render={member => <>
-        <h3>{member.full_name}</h3><p>{member.email}</p>{actions('registrations', member.id, 'approved', 'rejected')}
+        <h3>{member.full_name}</h3><p>{member.email}</p>
+        {member.application && <dl className="application-details">
+          <dt>Affiliation</dt><dd>{affiliations[member.application.affiliation]}</dd>
+          <dt>Years at NUFHAS</dt><dd>{member.application.startYear}–{member.application.endYear ?? 'present'}</dd>
+          <dt>Role or department</dt><dd>{member.application.role}</dd>
+          {member.application.note && <><dt>Additional context</dt><dd className="preserve">{member.application.note}</dd></>}
+        </dl>}
+        {actions('registrations', member.id, 'approved', 'rejected')}
       </>} />
       <h2>Pending posts</h2>
       <Results data={{ ...queue, value: queue.value.posts }} empty="No posts awaiting review." render={post => <>

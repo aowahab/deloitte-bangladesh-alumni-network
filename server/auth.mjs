@@ -20,8 +20,10 @@ export function signSession(id, secret) {
   return id + '.' + createHmac('sha256', secret).update(id).digest('hex')
 }
 
-export function readSession(cookie, secret) {
-  const token = /(?:^|;\s*)alumni_session=([^;]+)/.exec(cookie ?? '')?.[1]
+export function readSession(cookie, secret, name = 'alumni_session') {
+  const prefix = name + '='
+  const token = (cookie ?? '').split(';').map(value => value.trim())
+    .find(value => value.startsWith(prefix))?.slice(prefix.length)
   if (!token || !/^[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(token)) return null
   const id = token.slice(0, 36)
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null
