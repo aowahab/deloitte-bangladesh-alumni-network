@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
 import { MemberHome } from './MemberHome'
 import { Home } from './Home'
-import { Account, AccountEmail, Admin, AdminSetup, Announcements, AuditHistory, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
+import { Account, AccountEmail, Admin, AdminSetup, Announcements, AuditHistory, Committee, Directory, Events, Feed, Jobs, MembershipApplication, Profile } from './pages'
 
 const publicPages = [
   { title: 'Home', href: '/' },
@@ -115,6 +115,7 @@ export default function App() {
       <p><a href="https://www.deloitte.com/bd/en/offices/bangladesh-offices/dhaka.html">Official Dhaka office listing</a></p>
     </Information>} />
     <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
+    <Route path="/application" element={user ? <Navigate to="/members" replace /> : <MembershipApplication />} />
     <Route path="/verify-email" element={<AccountEmail key={'verify' + location.hash} purpose="verify" />} />
     <Route path="/reset-password" element={<AccountEmail key={'reset' + location.hash} purpose="reset" />} />
     <Route path="/admin-setup" element={<AdminSetup />} />
