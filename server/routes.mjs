@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { hashPassword, readSession, signSession, verifyPassword } from './auth.mjs'
 import { db, transaction } from './db.mjs'
 
@@ -82,6 +83,29 @@ export async function api(req, res, url) {
   }
   if (path === '/api/announcements' && method === 'GET') {
     return list('SELECT id, title, content, created_at FROM announcements ORDER BY created_at DESC LIMIT 100')
+  }
+  if (path === '/api/admin-setup' && method === 'POST') {
+    const data = await json(req)
+    if (typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)) {
+      throw new RequestError(400, 'This setup link is invalid or expired.')
+    }
+    if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
+      throw new RequestError(400, 'Use a password between 12 and 128 characters.')
+    }
+    const tokenHash = createHash('sha256').update(data.token).digest('hex')
+    const passwordHash = await hashPassword(data.password)
+    await transaction(async client => {
+      const { rows: [token] } = await client.query(`UPDATE password_resets SET used_at = now()
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id`, [tokenHash])
+      if (!token) throw new RequestError(400, 'This setup link is invalid or expired.')
+      const updated = await client.query(`UPDATE users SET password_hash = $2, status = 'verified', updated_at = now()
+        WHERE id = $1 AND role = 'admin' AND status = 'pending' AND password_hash = 'setup_pending'
+        AND deleted_at IS NULL`, [token.user_id, passwordHash])
+      if (!updated.rowCount) throw new RequestError(400, 'This setup link is invalid or expired.')
+      await client.query("UPDATE member_profiles SET member_status = 'verified', updated_at = now() WHERE user_id = $1", [token.user_id])
+      await audit(client, token.user_id, 'activated_admin', 'users', token.user_id)
+    })
+    return success
   }
   if (path === '/api/register' && method === 'POST') {
     const data = await json(req)
