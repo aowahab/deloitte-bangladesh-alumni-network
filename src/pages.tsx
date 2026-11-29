@@ -13,7 +13,16 @@ type Job = Item & { title: string; organisation: string; location: string | null
 type Event = Item & { title: string; description: string; starts_at: string; ends_at: string | null; location: string | null }
 type Announcement = Item & { title: string; content: string; created_at: string }
 type CommitteeMember = { name: string; role: string }
-type Queue = { registrations: (Item & { full_name: string; email: string })[]; posts: Post[]; jobs: Job[] }
+type ReportReason = 'harassment' | 'spam' | 'privacy' | 'other'
+type Report = Item & { reason: ReportReason; details: string | null; created_at: string; content: string; author_name: string }
+type Queue = { registrations: (Item & { full_name: string; email: string })[]; posts: Post[]; jobs: Job[]; reports: Report[] }
+
+const reportLabels: Record<ReportReason, string> = {
+  harassment: 'Harassment or abuse',
+  spam: 'Spam or misleading content',
+  privacy: 'Privacy concern',
+  other: 'Other',
+}
 
 function Page({ title, children, narrow = false }: { title: string; children: ReactNode; narrow?: boolean }) {
   return <section className={narrow ? 'page narrow' : 'page'}><h1>{title}</h1>{children}</section>
@@ -161,7 +170,7 @@ function DirectoryResults({ path }: { path: string }) {
 }
 
 export function Feed() {
-  const posts = useRemote<Post[]>('/feed')
+  const posts = useRemote<(Post & { mine: boolean; reported: boolean })[]>('/feed')
   return <Page title="Community feed">
     <Form endpoint="/feed" button="Submit post" success="Your post is awaiting review.">
       <label>Share an update<textarea name="content" required maxLength={5000} rows={4} /></label>
@@ -169,8 +178,25 @@ export function Feed() {
     <Results data={posts} empty="No published posts yet." render={post => <>
       <h2>{post.full_name}</h2><time dateTime={post.created_at}>{formatDate(post.created_at)}</time>
       <p className="preserve">{post.content}</p>
+      {!post.mine && <PostReport key={post.id} postId={post.id} reported={post.reported} />}
     </>} />
   </Page>
+}
+
+function PostReport({ postId, reported }: { postId: string; reported: boolean }) {
+  const [submitted, setSubmitted] = useState(false)
+  const [reason, setReason] = useState<ReportReason | ''>('')
+  if (reported || submitted) return <p className="report-status" role="status">Report submitted.</p>
+  return <details className="report-form">
+    <summary>Report post</summary>
+    <Form endpoint={'/feed/' + postId + '/report'} button="Send report" onSaved={() => setSubmitted(true)}>
+      <label>Reason<select name="reason" required value={reason} onChange={event => setReason(event.target.value as ReportReason)}>
+        <option value="">Select a reason</option>
+        {Object.entries(reportLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label>Details {reason !== 'other' && '(optional)'}<textarea name="details" maxLength={1000} rows={3} required={reason === 'other'} /></label>
+    </Form>
+  </details>
 }
 
 function JobLink({ url }: { url: string }) {
@@ -371,6 +397,18 @@ export function Admin() {
       <h2>Pending posts</h2>
       <Results data={{ ...queue, value: queue.value.posts }} empty="No posts awaiting review." render={post => <>
         <p className="preserve">{post.content}</p>{actions('posts', post.id, 'published', 'removed')}
+      </>} />
+      <h2>Reported posts</h2>
+      <Results data={{ ...queue, value: queue.value.reports }} empty="No open reports." render={report => <>
+        <h3>{reportLabels[report.reason]}</h3>
+        <p>Post by {report.author_name}</p>
+        <blockquote className="preserve report-quote">{report.content}</blockquote>
+        {report.details && <p className="preserve">{report.details}</p>}
+        <time dateTime={report.created_at}>{formatDate(report.created_at)}</time>
+        <div className="row-actions">
+          <button className="button" disabled={pending || queue.loading} onClick={() => void moderate('reports', report.id, 'hidden')}>Hide post</button>
+          <button className="button secondary" disabled={pending || queue.loading} onClick={() => void moderate('reports', report.id, 'dismissed')}>Dismiss report</button>
+        </div>
       </>} />
       <h2>Pending jobs</h2>
       <Results data={{ ...queue, value: queue.value.jobs }} empty="No jobs awaiting review." render={job => <>

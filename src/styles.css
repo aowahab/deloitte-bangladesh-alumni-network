@@ -154,3 +154,10 @@ details .panel { border: 0; margin-bottom: 0; padding: 0; }
 .member-home-grid { margin-top: 1.7rem; }
 .member-home-grid h2 { margin: 0; }
 .member-home-grid .benefit-card p { font-size: .92rem; }
+
+.form select { width: 100%; padding: .75rem .85rem; font-weight: 400; border: 1px solid #aebcaf; border-radius: 7px; color: var(--ink); background: white; }
+.report-form { margin-top: .7rem; color: var(--green); }
+.report-form summary { display: list-item; width: fit-content; cursor: pointer; font-size: .88rem; font-weight: 650; }
+.report-form .form { color: var(--ink); }
+.report-status { color: var(--muted); font-size: .88rem; }
+.report-quote { border-left: 3px solid var(--line); padding-left: .8rem; }
