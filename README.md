@@ -4,6 +4,8 @@ A professional network for current and former members of Nurul Faruk Hasan & Co.
 
 The public site shows announcements and upcoming events. An administrator reviews new registrations before members can sign in. Verified members can opt into the directory, submit community posts and job listings for review, and RSVP for events.
 
+See the [alumni product roadmap](docs/alumni-roadmap.md) for launch requirements and growth stages.
+
 ## Run locally
 
 Use Node.js 24 and a PostgreSQL database. A local instance or a Neon connection string works. The historical `supabase/migrations` path contains ordinary PostgreSQL migrations.
