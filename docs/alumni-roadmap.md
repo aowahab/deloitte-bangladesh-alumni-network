@@ -8,7 +8,7 @@ NUFHAS Alumni starts as a verified community for current and former Nurul Faruk 
 | --- | --- |
 | Visitors | Public home and About pages, executive committee roster, announcements, events, official contact link and membership application |
 | Verified members | Sign-in, member hub, opt-in directory and profile, moderated community and job submissions, post reporting, job listings, event RSVP and calendar downloads |
-| Administrators | Registration decisions, post and job moderation, report review with dismiss and hide decisions, publishing announcements and events, and committee roster management |
+| Administrators | Registration decisions, post and job moderation, report review with dismiss and hide decisions, publishing announcements and events, committee roster management, and audit history |
 | Operators | PostgreSQL migrations, role checks, session revocation on sign-out, administrator activation, audit records, production health check, automated build and integration tests |
 
 ## Launch and early operations
@@ -17,9 +17,9 @@ For the first cohort through roughly 500 members, prioritize getting people veri
 
 | Capability | Work required | Evidence before launch |
 | --- | --- | --- |
-| Identity and onboarding | Set the membership eligibility policy. Add verified-email delivery, a secure password reset, admin MFA and a member help channel. Assign a backup administrator. | Test sign-up, bounced mail, rejection, resubmission, recovery, suspension and role revocation end to end. |
+| Identity and onboarding | Set the membership eligibility policy. Enable the built-in Gmail member verification and password recovery with an approved sender. Add admin MFA and a member help channel. Assign a backup administrator. | Test sign-up, bounced mail, rejection, resubmission, recovery, suspension and role revocation end to end. |
 | Directory and profile | Add profile completion prompts, articleship/cohort fields when approved, privacy controls per field, and member data export and deletion requests. | A new profile stays private. A member can preview directory visibility, withdraw consent and reach support. |
-| Content and trust | Publish community rules and a privacy notice approved by the organisation. Establish moderation coverage and add an appeals process and an audit viewer. | Report a post and resolve it with an audit trail. Establish a response owner and target turnaround. |
+| Content and trust | Publish community rules and a privacy notice approved by the organisation. Establish moderation coverage and add an appeals process. | Report a post and resolve it with an audit trail. Establish a response owner and target turnaround. |
 | Events and careers | Publish real launch content. Add event detail pages, reminder opt-in and changes/cancellations. Add listing edit, close and expiry workflows. | Validate timezone display, capacity, cancellations and broken links with test members. |
 | Operations | Configure auth rate limits, monitoring, error alerts, backups and restore drills. Document release and rollback, incident contacts, and member-support procedures. | Run a clean restore and a production smoke test. Assign separate ownership for platform and member operations. |
 | Accessibility | Keep keyboard, mobile and screen-reader flows in release QA. Test slow connections and narrow screens. | Verify registration, directory, RSVPs and admin actions with keyboard and mobile. |
