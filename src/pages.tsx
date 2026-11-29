@@ -4,6 +4,8 @@ import { api, useRemote, type User } from './api'
 import { eventCalendar } from './calendar'
 
 type Item = { id: string }
+type AuditEntry = Item & { action: string; resource_type: string; resource_id: string | null; created_at: string; actor_name: string | null }
+type AuditPage = { items: AuditEntry[]; next: string | null }
 type Member = Item & {
   full_name: string; current_organisation: string | null; current_designation: string | null
   city: string | null; country: string | null
@@ -96,20 +98,80 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
 
 export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSignIn?: () => void }) {
   const registering = mode === 'register'
+  const mail = useRemote<{ enabled: boolean }>('/account-email')
+  const verifyOnRegister = registering && mail.value?.enabled
   return <Page title={registering ? 'Join the network' : 'Sign in'} narrow>
     <p className="page-intro">{registering
-      ? 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
+      ? verifyOnRegister
+        ? 'Verify your email and set a password before the alumni team reviews your membership request.'
+        : 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
       : 'Access the member directory, community feed, jobs and event registration.'}</p>
-    <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
-      success={registering ? 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
+    {registering && mail.loading ? <Message status="Loading registration…" /> : <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
+      success={registering ? verifyOnRegister ? 'Check your inbox for a verification link if this address is eligible.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
       onSaved={onSignIn}>
       {registering && <label>Full name<input required name="name" maxLength={120} autoComplete="name" /></label>}
       <label>Email address<input required type="email" name="email" maxLength={254} autoComplete={registering ? 'email' : 'username'} /></label>
-      <label>Password<input required name="password" type="password" minLength={registering ? 12 : undefined} maxLength={128}
-        autoComplete={registering ? 'new-password' : 'current-password'} /></label>
-    </Form>
+      {!verifyOnRegister && <label>Password<input required name="password" type="password" minLength={registering ? 12 : undefined} maxLength={128}
+        autoComplete={registering ? 'new-password' : 'current-password'} /></label>}
+    </Form>}
+    {mail.value?.enabled && <p className="row-actions">
+      <Link to="/verify-email">Verify or resend email</Link>
+      {!registering && <Link to="/reset-password">Forgot password?</Link>}
+    </p>}
     <p><Link to={registering ? '/signin' : '/register'}>{registering ? 'Already a member? Sign in' : 'Register for membership'}</Link></p>
   </Page>
+}
+
+export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
+  const [token] = useState(() => window.location.hash.slice(1))
+  const [complete, setComplete] = useState(false)
+  const verifying = purpose === 'verify'
+  const mail = useRemote<{ enabled: boolean }>('/account-email')
+  return <Page title={verifying ? 'Verify your email' : 'Reset your password'} narrow>
+    {complete ? <p role="status">{verifying ? 'Email verified and password set.' : 'Password reset.'} <Link to="/signin">Sign in</Link></p> :
+      /^[a-f0-9]{64}$/.test(token) ? <><Form endpoint="/email/redeem" button="Save new password" onSaved={() => {
+        window.history.replaceState(null, '', window.location.pathname)
+        setComplete(true)
+      }}>
+        <input type="hidden" name="token" value={token} />
+        <input type="hidden" name="purpose" value={purpose} />
+        <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
+      </Form><p><Link to={verifying ? '/verify-email' : '/reset-password'}>Request a new link</Link></p></> : <>
+        {token && <Message error="This link is invalid. You can request another below." />}
+        {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ?
+          <Form endpoint="/email/request" button={verifying ? 'Send verification email' : 'Send reset email'}
+            success="If this address is eligible, check your inbox. A new link can be requested after ten minutes.">
+            <input type="hidden" name="purpose" value={purpose} />
+            <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" /></label>
+          </Form> : <p role="status">Account email is unavailable. <Link to="/contact">Contact the alumni team</Link>.</p>}
+      </>}
+  </Page>
+}
+
+export function AuditHistory() {
+  const [cursor, setCursor] = useState<string | null>(null)
+  return <Page title="Audit history">
+    <p className="page-intro">Review recorded registration, moderation, publishing and account decisions.</p>
+    <p><Link to="/admin">Back to admin dashboard</Link></p>
+    <AuditEntries key={cursor ?? 'latest'} cursor={cursor} onPage={setCursor} />
+  </Page>
+}
+
+function AuditEntries({ cursor, onPage }: { cursor: string | null; onPage: (value: string | null) => void }) {
+  const page = useRemote<AuditPage>('/admin/audit' + (cursor ? '?before=' + encodeURIComponent(cursor) : ''))
+  return <>
+    <Results data={{ ...page, value: page.value?.items }} empty="No audit entries." render={entry => <>
+      <h2>{entry.action.replaceAll('_', ' ')} · {entry.resource_type.replaceAll('_', ' ')}</h2>
+      <p>{entry.actor_name ?? 'Unknown actor'}</p>
+      {entry.resource_id && <p>Record ID <code>{entry.resource_id}</code></p>}
+      <time dateTime={entry.created_at}>{formatDate(entry.created_at)}</time>
+    </>} />
+    <div className="row-actions">
+      {cursor && <button className="button secondary" onClick={() => onPage(null)}>Newest entries</button>}
+      {page.value?.next && <button className="button" onClick={() => onPage(page.value?.next ?? null)}>Older entries</button>}
+      {page.error && <button className="button" onClick={page.reload}>Retry</button>}
+    </div>
+  </>
 }
 
 export function AdminSetup() {
@@ -388,6 +450,7 @@ export function Admin() {
   }
 
   return <Page title="Admin dashboard">
+    <p><Link to="/admin/audit">View audit history</Link></p>
     <Message error={error || queue.error} status={status || (queue.loading ? 'Loading review queue…' : undefined)} />
     {queue.value && <>
       <h2>Registration requests</h2>

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { hashPassword, readSession, signSession, verifyPassword } from './auth.mjs'
 import { db, transaction } from './db.mjs'
+import { issueAccountLink, mailEnabled, redeemAccountLink } from './account-mail.mjs'
 
 const sessionAge = 7 * 24 * 60 * 60
 const secret = process.env.AUTH_SECRET
@@ -87,6 +88,29 @@ export async function api(req, res, url) {
   if (path === '/api/announcements' && method === 'GET') {
     return list('SELECT id, title, content, created_at FROM announcements ORDER BY created_at DESC LIMIT 100')
   }
+  if (path === '/api/account-email' && method === 'GET') return { enabled: mailEnabled }
+  if (path === '/api/email/request' && method === 'POST') {
+    if (!mailEnabled) throw new RequestError(503, 'Account email is unavailable. Contact the alumni team.')
+    const data = await json(req)
+    const email = field(data, 'email', 254).toLowerCase()
+    if (!['verify', 'reset'].includes(data.purpose) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new RequestError(400, 'Enter a valid email address.')
+    }
+    await issueAccountLink(email, data.purpose)
+    return success
+  }
+  if (path === '/api/email/redeem' && method === 'POST') {
+    const data = await json(req)
+    if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
+      throw new RequestError(400, 'Use a password between 12 and 128 characters.')
+    }
+    if (!['verify', 'reset'].includes(data.purpose) || typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)
+      || !await redeemAccountLink(data.token, data.purpose, data.password)) {
+      throw new RequestError(400, 'This link is invalid or expired.')
+    }
+    setSession(res, null)
+    return success
+  }
   if (path === '/api/admin-setup' && method === 'POST') {
     const data = await json(req)
     if (typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)) {
@@ -115,28 +139,37 @@ export async function api(req, res, url) {
     const email = field(data, 'email', 254).toLowerCase()
     const name = field(data, 'name', 120)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RequestError(400, 'Enter a valid email address.')
-    if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
+    if (!mailEnabled && (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128)) {
       throw new RequestError(400, 'Use a password between 12 and 128 characters.')
     }
-    const passwordHash = await hashPassword(data.password)
-    await transaction(async client => {
-      const { rows: [user] } = await client.query('INSERT INTO users (email, password_hash) VALUES ($1,$2) ON CONFLICT (email) DO NOTHING RETURNING id', [email, passwordHash])
-      if (!user) return
+    const passwordHash = mailEnabled ? 'setup_pending' : await hashPassword(data.password)
+    const created = await transaction(async client => {
+      const { rows: [user] } = await client.query(
+        'INSERT INTO users (email, password_hash, email_verification_required) VALUES ($1,$2,$3) ON CONFLICT (email) DO NOTHING RETURNING id',
+        [email, passwordHash, mailEnabled])
+      if (!user) return false
       await client.query('INSERT INTO member_profiles (user_id, full_name) VALUES ($1,$2)', [user.id, name])
       await client.query('INSERT INTO registration_requests (user_id) VALUES ($1)', [user.id])
+      return true
     })
+    if (created && mailEnabled) await issueAccountLink(email, 'verify')
     return success
   }
   if (path === '/api/signin' && method === 'POST') {
     const data = await json(req)
     const email = field(data, 'email', 254).toLowerCase()
     const password = typeof data.password === 'string' ? data.password : ''
-    const [user] = await list('SELECT id, password_hash, status FROM users WHERE email = $1 AND deleted_at IS NULL', [email])
+    const [user] = await list('SELECT id, password_hash, status, email_verification_required, email_verified_at FROM users WHERE email = $1 AND deleted_at IS NULL', [email])
     if (password.length > 128 || !await verifyPassword(password, user?.password_hash)) {
       throw new RequestError(401, 'Email or password is incorrect.')
     }
+    if (user.email_verification_required && !user.email_verified_at) throw new RequestError(403, 'Verify your email to continue.')
     if (user.status !== 'verified') throw new RequestError(403, user.status === 'pending' ? 'Your registration is awaiting review.' : 'Your membership is inactive.')
-    const { rows: [session] } = await db.query("INSERT INTO sessions (user_id, expires_at) VALUES ($1,now() + interval '7 days') RETURNING id", [user.id])
+    const { rows: [session] } = await db.query(`WITH current_user_row AS (
+      SELECT id FROM users WHERE id = $1 AND password_hash = $2 AND status = 'verified' AND deleted_at IS NULL FOR UPDATE
+    ) INSERT INTO sessions (user_id, expires_at)
+      SELECT id, now() + interval '7 days' FROM current_user_row RETURNING id`, [user.id, user.password_hash])
+    if (!session) throw new RequestError(401, 'Email or password is incorrect.')
     setSession(res, session.id)
     return success
   }
@@ -246,7 +279,7 @@ export async function api(req, res, url) {
 
   if (path.startsWith('/api/admin/')) {
     if (!['admin', 'super_admin'].includes(user.role)) throw new RequestError(403, 'Admin access is required.')
-    return admin(req, path, user.id)
+    return admin(req, url, user.id)
   }
   throw new RequestError(404, 'Page not found.')
 }
@@ -257,12 +290,24 @@ const moderation = {
   jobs: { table: 'job_postings', column: 'status', states: ['approved', 'rejected'] },
 }
 
-async function admin(req, path, actor) {
+async function admin(req, url, actor) {
+  const path = url.pathname
+  if (path === '/api/admin/audit' && req.method === 'GET') {
+    const before = url.searchParams.get('before')
+    if (before && (!/^[1-9][0-9]{0,18}$/.test(before) || BigInt(before) > 9223372036854775807n)) {
+      throw new RequestError(400, 'Invalid audit cursor.')
+    }
+    const rows = await list(`SELECT a.id::text, a.action, a.resource_type, a.resource_id, a.created_at,
+      p.full_name AS actor_name FROM audit_logs a LEFT JOIN member_profiles p ON p.user_id = a.actor_id
+      WHERE ($1::bigint IS NULL OR a.id < $1::bigint) ORDER BY a.id DESC LIMIT 26`, [before])
+    const items = rows.slice(0, 25)
+    return { items, next: rows.length > 25 ? items.at(-1).id : null }
+  }
   if (path === '/api/admin/queue' && req.method === 'GET') {
     const [registrations, posts, jobs, reports] = await Promise.all([
       list(`SELECT r.id, p.full_name, u.email FROM registration_requests r
         JOIN users u ON u.id = r.user_id JOIN member_profiles p ON p.user_id = u.id
-        WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL ORDER BY r.created_at LIMIT 100`),
+        WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL AND (NOT u.email_verification_required OR u.email_verified_at IS NOT NULL) ORDER BY r.created_at LIMIT 100`),
       list("SELECT id, content FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list("SELECT id, title, organisation, application_url FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list(`SELECT r.id, r.reason, r.details, r.created_at, p.content, author.full_name AS author_name
@@ -344,7 +389,7 @@ async function admin(req, path, actor) {
         WHERE id::text = $1 AND decision = 'pending' RETURNING user_id`, [id, data.state, actor])
       if (!request) throw new RequestError(409, 'This registration has already been reviewed.')
       const status = data.state === 'approved' ? 'verified' : 'rejected'
-      const result = await client.query("UPDATE users SET status = $2, updated_at = now() WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL", [request.user_id, status])
+      const result = await client.query("UPDATE users SET status = $2, updated_at = now() WHERE id = $1 AND status = 'pending' AND deleted_at IS NULL AND (NOT email_verification_required OR email_verified_at IS NOT NULL)", [request.user_id, status])
       if (!result.rowCount) throw new RequestError(409, 'This membership has already changed.')
       await client.query('UPDATE member_profiles SET member_status = $2, updated_at = now() WHERE user_id = $1', [request.user_id, status])
     } else {

@@ -3,6 +3,9 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import pg from 'pg'
+import { SMTPServer } from 'smtp-server'
+import { once } from 'node:events'
+import { text } from 'node:stream/consumers'
 import { setTimeout } from 'node:timers/promises'
 
 test('member approval, community, jobs, and concurrent event registration', { timeout: 30_000 }, async t => {
@@ -85,6 +88,11 @@ test('member approval, community, jobs, and concurrent event registration', { ti
   assert.deepEqual(decision.map(item => item.status).sort(), [200, 409])
   const { cookie } = await request('/signin', { data: { email: member, password } })
   await request('/admin/queue', { cookie, status: 403 })
+  await request('/admin/audit', { cookie, status: 403 })
+  await request('/admin/audit?before=9999999999999999999', { cookie: adminCookie, status: 400 })
+  const history = (await request('/admin/audit', { cookie: adminCookie })).value
+  assert.ok(history.items.some(entry => entry.action === 'approved' && entry.resource_type === 'registrations'))
+  assert.ok(history.items.every(entry => !Object.hasOwn(entry, 'details') && !Object.hasOwn(entry, 'ip_hash')))
   assert.deepEqual((await request('/committee')).value, [])
   const members = [{ name: 'Sample member', role: 'Chair' }]
   await request('/admin/committee', { cookie, data: { members }, status: 403 })
@@ -147,4 +155,85 @@ test('member approval, community, jobs, and concurrent event registration', { ti
   const bundle = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
   assert.ok(bundle)
   assert.equal((await fetch(origin + bundle)).status, 200)
+})
+
+
+test('member verification and password recovery through SMTP', { timeout: 30_000 }, async t => {
+  const messages = []
+  const smtp = new SMTPServer({
+    authOptional: true, disabledCommands: ['STARTTLS', 'AUTH'],
+    onData(stream, _session, done) {
+      text(stream).then(payload => { messages.push(payload); done() }, done)
+    },
+  })
+  await once(smtp.listen(0, '127.0.0.1'), 'listening')
+  t.after(() => new Promise(resolve => smtp.close(resolve)))
+  const port = String(Number(process.env.TEST_PORT ?? '3319') + 1)
+  const origin = 'http://127.0.0.1:' + port
+  const database = process.env.TEST_DATABASE_URL
+  assert.ok(database, 'Set TEST_DATABASE_URL to a dedicated PostgreSQL test database.')
+  const env = { ...process.env, DATABASE_URL: database, PORT: port, HOST: '127.0.0.1', NODE_ENV: 'test',
+    APP_ORIGIN: origin, AUTH_SECRET: randomUUID() + randomUUID(), ALUMNI_TEST_SMTP_PORT: String(smtp.server.address().port) }
+  const tag = randomUUID().slice(0, 8)
+  const admin = 'mail-admin-' + tag + '@example.test'
+  const member = 'mail-member-' + tag + '@example.test'
+  const password = 'a sample old password'
+  const newPassword = 'a different sample password'
+  const migrate = spawnSync(process.execPath, ['server/migrate.mjs'], { env, encoding: 'utf8' })
+  assert.equal(migrate.status, 0, migrate.stderr)
+  const create = spawnSync(process.execPath, ['server/create-admin.mjs', admin, 'Mail admin'], { env, input: password, encoding: 'utf8' })
+  assert.equal(create.status, 0, create.stderr)
+  const server = spawn(process.execPath, ['server/index.mjs'], { env, stdio: 'inherit' })
+  t.after(async () => {
+    if (server.exitCode !== null) return
+    server.kill()
+    await once(server, 'exit')
+  })
+  async function send(path, data, status = 200, cookie) {
+    const res = await fetch(origin + '/api' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: { ...(data && { 'Content-Type': 'application/json', Origin: origin }), ...(cookie && { Cookie: cookie }) },
+      body: data && JSON.stringify(data),
+    })
+    const value = await res.json()
+    assert.equal(res.status, status, path + ' ' + JSON.stringify(value))
+    return { value, cookie: res.headers.get('set-cookie')?.split(';')[0] }
+  }
+  for (let n = 0; ; n++) {
+    try {
+      await send('/health')
+      break
+    } catch (error) {
+      if (n === 39 || server.exitCode !== null) throw error
+      await setTimeout(100)
+    }
+  }
+  assert.equal((await send('/account-email')).value.enabled, true)
+  const { cookie: adminCookie } = await send('/signin', { email: admin, password })
+  await send('/register', { email: member, name: tag })
+  assert.equal(messages.length, 1)
+  const verify = messages[0].replace(/=\r?\n/g, '').match(/verify-email#([0-9a-f]{64})/)?.[1]
+  assert.ok(verify)
+  const queue = async () => (await send('/admin/queue', null, 200, adminCookie)).value.registrations
+  assert.equal((await queue()).some(row => row.email === member), false)
+  await send('/email/request', { email: member, purpose: 'verify' })
+  assert.equal(messages.length, 1)
+  await send('/email/redeem', { token: verify, password, purpose: 'reset' }, 400)
+  await send('/email/redeem', { token: verify, password, purpose: 'verify' })
+  await send('/email/redeem', { token: verify, password, purpose: 'verify' }, 400)
+  await send('/signin', { email: member, password }, 403)
+  const registration = (await queue()).find(row => row.email === member)
+  assert.ok(registration)
+  await send('/admin/registrations/' + registration.id, { state: 'approved' }, 200, adminCookie)
+  const { cookie } = await send('/signin', { email: member, password })
+  await send('/email/request', { email: admin, purpose: 'reset' })
+  await send('/email/request', { email: 'unknown@example.test', purpose: 'reset' })
+  assert.equal(messages.length, 1)
+  await send('/email/request', { email: member, purpose: 'reset' })
+  const reset = messages[1]?.replace(/=\r?\n/g, '').match(/reset-password#([0-9a-f]{64})/)?.[1]
+  assert.ok(reset)
+  await send('/email/redeem', { token: reset, password: newPassword, purpose: 'reset' })
+  assert.equal((await send('/me', null, 200, cookie)).value, null)
+  await send('/signin', { email: member, password }, 401)
+  await send('/signin', { email: member, password: newPassword })
 })

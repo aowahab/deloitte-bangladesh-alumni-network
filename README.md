@@ -41,3 +41,9 @@ The Dockerfile builds the frontend and serves it alongside the API from one Node
 On Vercel, explicitly select the Container framework preset so it uses the root Dockerfile and serves both the SPA and API. Use a pooled PostgreSQL URL for the app and a direct PostgreSQL URL for migrations.
 
 Run `node server/migrate.mjs` as a release step before starting the service. Bootstrap an administrator using `node server/create-admin.mjs` with the same arguments and stdin procedure shown above. Use `GET /api/health` for the database-backed health check. Production sessions use secure, HTTP-only cookies.
+
+## Gmail for account email
+
+Use a dedicated Gmail or Google Workspace sender with two-step verification and an [App Password](https://support.google.com/accounts/answer/185833). Some Workspace accounts disallow app passwords. Configure `GMAIL_SMTP_USER` and `GMAIL_SMTP_APP_PASSWORD` directly in the Vercel production environment and redeploy. Store the app password as a sensitive variable.
+
+When enabled, new registrants must verify email and choose their password before administrator review. Previously approved members can use the verification link to enroll for account recovery. Links are single-use and expire after one hour. Self-service recovery is available to verified member accounts. Administrators use the operator-managed recovery process. Apply all migrations before switching on account email.

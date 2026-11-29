@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
 import { MemberHome } from './MemberHome'
 import { Home } from './Home'
-import { Account, Admin, AdminSetup, Announcements, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
+import { Account, AccountEmail, Admin, AdminSetup, Announcements, AuditHistory, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
 
 const publicPages = [
   { title: 'Home', href: '/' },
@@ -88,6 +88,9 @@ export default function App() {
     return user ? page : <Navigate to="/signin" replace />
   }
 
+  const adminPage = (page: ReactNode) => protectedPage(user && ['admin', 'super_admin'].includes(user.role)
+    ? page : <Information title="Admin"><p>Admin access is required.</p></Information>)
+
   async function signOut() {
     await api('/signout', {})
     session.setValue(null)
@@ -112,6 +115,8 @@ export default function App() {
       <p><a href="https://www.deloitte.com/bd/en/offices/bangladesh-offices/dhaka.html">Official Dhaka office listing</a></p>
     </Information>} />
     <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
+    <Route path="/verify-email" element={<AccountEmail key={'verify' + location.hash} purpose="verify" />} />
+    <Route path="/reset-password" element={<AccountEmail key={'reset' + location.hash} purpose="reset" />} />
     <Route path="/admin-setup" element={<AdminSetup />} />
     <Route path="/signin" element={user ? <Navigate to={signInDestination} replace /> : <Account mode="signin" onSignIn={session.reload} />} />
     <Route path="/members" element={protectedPage(user ? <MemberHome user={user} /> : null)} />
@@ -119,8 +124,8 @@ export default function App() {
     <Route path="/feed" element={protectedPage(<Feed />)} />
     <Route path="/jobs" element={protectedPage(<Jobs />)} />
     <Route path="/profile" element={protectedPage(<Profile />)} />
-    <Route path="/admin" element={protectedPage(user && ['admin', 'super_admin'].includes(user.role)
-      ? <Admin /> : <Information title="Admin"><p>Admin access is required.</p></Information>)} />
+    <Route path="/admin" element={adminPage(<Admin />)} />
+    <Route path="/admin/audit" element={adminPage(<AuditHistory />)} />
     <Route path="*" element={<Information title="Page not found"><NavLink to="/">Return home</NavLink></Information>} />
   </Routes></Layout>
 }
