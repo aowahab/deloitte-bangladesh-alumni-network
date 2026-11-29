@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, useRemote, type User } from './api'
+import { eventCalendar } from './calendar'
 
 type Item = { id: string }
 type Member = Item & {
@@ -87,6 +88,9 @@ function Form({ endpoint, children, button, success, onSaved, dates = [], reset 
 export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSignIn?: () => void }) {
   const registering = mode === 'register'
   return <Page title={registering ? 'Join the network' : 'Sign in'} narrow>
+    <p className="page-intro">{registering
+      ? 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
+      : 'Access the member directory, community feed, jobs and event registration.'}</p>
     <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
       success={registering ? 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
       onSaved={onSignIn}>
@@ -202,6 +206,15 @@ export function Announcements() {
   </>} /></Page>
 }
 
+function downloadEvent(event: Event) {
+  const url = URL.createObjectURL(new Blob([eventCalendar(event)], { type: 'text/calendar;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'nufhas-alumni-event.ics'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 export function Events({ user }: { user: User | null }) {
   return <Page title="Upcoming events"><EventList key={user?.id ?? 'guest'} signedIn={Boolean(user)} /></Page>
 }
@@ -238,10 +251,13 @@ function EventList({ signedIn }: { signedIn: boolean }) {
           {event.ends_at && <> – <time dateTime={event.ends_at}>{formatDate(event.ends_at)}</time></>}</p>
         {event.location && <p>{event.location}</p>}
         <p className="preserve">{event.description}</p>
-        {signedIn
-          ? <button className="button" disabled={Boolean(pending) || !rsvps.value}
-            onClick={() => void rsvp(event.id, !attending)}>{pending === event.id ? 'Updating…' : attending ? 'Cancel RSVP' : 'RSVP'}</button>
-          : <Link to="/signin">Sign in to RSVP</Link>}
+        <div className="row-actions event-actions">
+          {signedIn
+            ? <button className="button" disabled={Boolean(pending) || !rsvps.value}
+              onClick={() => void rsvp(event.id, !attending)}>{pending === event.id ? 'Updating…' : attending ? 'Cancel RSVP' : 'RSVP'}</button>
+            : <Link className="button" to="/signin" state={{ returnTo: '/events' }}>Sign in to RSVP</Link>}
+          <button className="button secondary" type="button" onClick={() => downloadEvent(event)}>Add to calendar</button>
+        </div>
       </>
     }} />
   </>

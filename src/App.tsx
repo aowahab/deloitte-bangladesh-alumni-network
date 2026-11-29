@@ -1,46 +1,75 @@
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
-import { Menu, X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { ArrowRight, BriefcaseBusiness, LayoutDashboard, LogIn, Menu, MessageCircle, UserRound, UsersRound, X } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
+import { MemberHome } from './MemberHome'
+import { Home } from './Home'
 import { Account, Admin, AdminSetup, Announcements, Committee, Directory, Events, Feed, Jobs, Profile } from './pages'
 
-const publicPages = ['Home', 'About', 'Committee', 'Announcements', 'Events', 'Contact']
+const publicPages = [
+  { title: 'Home', href: '/' },
+  { title: 'About', href: '/about' },
+  { title: 'Committee', href: '/committee' },
+  { title: 'Announcements', href: '/announcements' },
+  { title: 'Events', href: '/events' },
+  { title: 'Contact', href: '/contact' },
+]
+
+function Brand({ onClick }: { onClick?: () => void }) {
+  return <Link className="brand" to="/" onClick={onClick} aria-label="NUFHAS Alumni home">
+    <span className="brand-mark" aria-hidden="true">N<span>.</span></span>
+    <span><strong>NUFHAS</strong><small>ALUMNI NETWORK</small></span>
+  </Link>
+}
 
 function Layout({ children, user, onSignOut }: { children: ReactNode; user: User | null; onSignOut: () => Promise<void> }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
+  const location = useLocation()
+  const admin = user && ['admin', 'super_admin'].includes(user.role)
+  useEffect(() => { window.scrollTo(0, 0) }, [location.pathname])
+
   return <>
     <a className="skip-link" href="#main">Skip to content</a>
     <header className="header">
-      <NavLink className="brand" to="/" aria-label="NUFHAS Alumni home">
-        <span className="brand-mark">N</span><span><strong>NUFHAS</strong><small>ALUMNI</small></span>
-      </NavLink>
-      <button className="menu-button" aria-expanded={open} aria-controls="nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}<span className="sr-only">Menu</span></button>
-      <nav id="nav" className={open ? 'nav open' : 'nav'} aria-label="Primary">
-        {publicPages.map(page => <NavLink key={page} to={page === 'Home' ? '/' : `/${page.toLowerCase()}`} onClick={() => setOpen(false)}>{page}</NavLink>)}
-        {user
-          ? <button className="button small" onClick={() => {
-            setError('')
-            void onSignOut().then(() => setOpen(false)).catch((err: Error) => setError(err.message))
-          }}>Sign out</button>
-          : <NavLink className="button small" to="/signin" onClick={() => setOpen(false)}>Sign in</NavLink>}
-      </nav>
+      <div className="site-wrap header-inner">
+        <Brand onClick={() => setOpen(false)} />
+        <button className="menu-button" type="button" aria-expanded={open} aria-controls="nav" onClick={() => setOpen(!open)}>
+          {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}<span className="sr-only">Menu</span>
+        </button>
+        <nav id="nav" className={open ? 'nav open' : 'nav'} aria-label="Primary">
+          {publicPages.map(({ title, href }) => <NavLink key={href} to={href} end={href === '/'} onClick={() => setOpen(false)}>{title}</NavLink>)}
+          {user
+            ? <button className="button small nav-account" onClick={() => {
+              setError('')
+              void onSignOut().then(() => setOpen(false)).catch((err: Error) => setError(err.message))
+            }}>Sign out</button>
+            : <NavLink className="button small nav-account" to="/signin" onClick={() => setOpen(false)}><LogIn size={16} aria-hidden="true" /> Sign in</NavLink>}
+        </nav>
+      </div>
     </header>
-    {user && <nav className="member-nav" aria-label="Members">
-      <NavLink to="/directory">Directory</NavLink><NavLink to="/feed">Community</NavLink>
-      <NavLink to="/jobs">Jobs</NavLink><NavLink to="/profile">Profile</NavLink>
-      {['admin', 'super_admin'].includes(user.role) && <NavLink to="/admin">Admin</NavLink>}
-    </nav>}
-    <main id="main">{error && <p className="message" role="alert">{error}</p>}{children}</main>
-    <footer><div><strong>NUFHAS Alumni</strong><p>Stay Connected. Grow Together.</p></div><p>© {new Date().getFullYear()} NUFHAS Alumni</p></footer>
-  </>
-}
-
-function Home() {
-  return <>
-    <section className="hero">
-      <div><span className="eyebrow">NURUL FARUK HASAN & CO. ALUMNI</span><h1>Stay Connected.<br/><em>Grow Together.</em></h1><p>Build lasting relationships, unlock opportunities, and continue your professional journey with the NUFHAS community.</p><div className="actions"><NavLink className="button" to="/register">Join the network</NavLink><NavLink className="text-link" to="/about">Discover our community →</NavLink></div></div>
-    </section>
+    {user && <div className="member-bar"><nav className="site-wrap member-nav" aria-label="Members">
+      <NavLink to="/members"><LayoutDashboard size={17} aria-hidden="true" /> Member hub</NavLink>
+      <NavLink to="/feed"><MessageCircle size={17} aria-hidden="true" /> Community</NavLink>
+      <NavLink to="/directory"><UsersRound size={17} aria-hidden="true" /> Directory</NavLink>
+      <NavLink to="/jobs"><BriefcaseBusiness size={17} aria-hidden="true" /> Jobs</NavLink>
+      <NavLink to="/profile"><UserRound size={17} aria-hidden="true" /> Profile</NavLink>
+      {admin && <NavLink to="/admin"><LayoutDashboard size={17} aria-hidden="true" /> Admin</NavLink>}
+    </nav></div>}
+    <main id="main" tabIndex={-1}>{error && <p className="message" role="alert">{error}</p>}{children}</main>
+    <footer className="footer">
+      <div className="site-wrap">
+        <div className="footer-main">
+          <div><Brand /><p>The alumni network of Nurul Faruk Hasan &amp; Co., Deloitte Bangladesh.</p></div>
+          <nav aria-label="Footer">
+            <Link to="/about">About the network</Link><Link to="/committee">Executive Committee</Link>
+            <Link to="/events">Events</Link><Link to="/contact">Contact</Link>
+          </nav>
+          <Link className="footer-action" to={user ? '/profile' : '/register'}>{user ? 'My profile' : 'Join the network'} <ArrowRight size={17} aria-hidden="true" /></Link>
+        </div>
+        <p className="footer-copyright">© {new Date().getFullYear()} NUFHAS Alumni</p>
+      </div>
+    </footer>
   </>
 }
 
@@ -49,6 +78,8 @@ function Information({ title, children }: { title: string; children: ReactNode }
 }
 
 export default function App() {
+  const location = useLocation()
+  const signInDestination = location.state?.returnTo === '/events' ? '/events' : '/members'
   const session = useRemote<User | null>('/me')
   const user = session.value ?? null
   const protectedPage = (page: ReactNode) => {
@@ -63,8 +94,12 @@ export default function App() {
   }
 
   return <Layout user={user} onSignOut={signOut}><Routes>
-    <Route path="/" element={<Home />} />
-    <Route path="/about" element={<Information title="About the Alumni Network"><p>NUFHAS Alumni connects current and former members of Nurul Faruk Hasan &amp; Co. (Deloitte Bangladesh). Members can share professional opportunities, find fellow alumni, and take part in community events.</p></Information>} />
+    <Route path="/" element={<Home user={user} />} />
+    <Route path="/about" element={<Information title="About the Alumni Network"><p className="page-intro">NUFHAS Alumni connects current and former members of Nurul Faruk Hasan &amp; Co. (Deloitte Bangladesh).</p>
+      <div className="info-grid">
+        <section className="panel"><h2>Stay connected</h2><p>Find fellow alumni in the member directory, share updates in the community feed, and hear about upcoming gatherings.</p><Link to="/events">Explore events</Link></section>
+        <section className="panel"><h2>Become a member</h2><p>Submit your registration for review. Once approved, you can sign in and choose whether to appear in the directory.</p><Link to={user ? '/profile' : '/register'}>{user ? 'Manage my profile' : 'Request membership'}</Link></section>
+      </div></Information>} />
     <Route path="/committee" element={<Committee />} />
     <Route path="/announcements" element={<Announcements />} />
     <Route path="/events" element={<Events user={user} />} />
@@ -78,7 +113,8 @@ export default function App() {
     </Information>} />
     <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
     <Route path="/admin-setup" element={<AdminSetup />} />
-    <Route path="/signin" element={user ? <Navigate to="/feed" replace /> : <Account mode="signin" onSignIn={session.reload} />} />
+    <Route path="/signin" element={user ? <Navigate to={signInDestination} replace /> : <Account mode="signin" onSignIn={session.reload} />} />
+    <Route path="/members" element={protectedPage(user ? <MemberHome user={user} /> : null)} />
     <Route path="/directory" element={protectedPage(<Directory />)} />
     <Route path="/feed" element={protectedPage(<Feed />)} />
     <Route path="/jobs" element={protectedPage(<Jobs />)} />
