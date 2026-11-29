@@ -4,6 +4,10 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 DO $$ BEGIN
   CREATE TYPE member_status AS ENUM ('pending', 'verified', 'rejected', 'suspended');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
   CREATE TYPE member_role AS ENUM ('member', 'moderator', 'admin', 'super_admin');
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
@@ -15,8 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
   email_verified_at timestamptz,
   status member_status NOT NULL DEFAULT 'pending',
   role member_role NOT NULL DEFAULT 'member',
-  created_at timestamptz NOT NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
   deleted_at timestamptz
 );
 
@@ -90,7 +94,7 @@ CREATE TABLE IF NOT EXISTS job_postings (
   designation text,
   application_url text,
   deadline timestamptz,
-  status text NOT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','closed')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','closed')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -109,7 +113,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE TABLE IF NOT EXISTS event_registrations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  event_id uuid NOT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  event_id uuid NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   rsvp_status text NOT NULL DEFAULT 'registered' CHECK (rsvp_status IN ('registered','waitlisted','cancelled','attended')),
   qr_token_hash text UNIQUE,

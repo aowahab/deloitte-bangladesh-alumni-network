@@ -1,11 +1,14 @@
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { Menu, X } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { api, useRemote, type User } from './api'
+import { Account, Admin, Announcements, Directory, Events, Feed, Jobs, Profile } from './pages'
 
 const publicPages = ['Home', 'About', 'Committee', 'Announcements', 'Events', 'Contact']
 
-function Layout({ children }: { children: React.ReactNode }) {
+function Layout({ children, user, onSignOut }: { children: ReactNode; user: User | null; onSignOut: () => Promise<void> }) {
   const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
   return <>
     <a className="skip-link" href="#main">Skip to content</a>
     <header className="header">
@@ -15,10 +18,20 @@ function Layout({ children }: { children: React.ReactNode }) {
       <button className="menu-button" aria-expanded={open} aria-controls="nav" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}<span className="sr-only">Menu</span></button>
       <nav id="nav" className={open ? 'nav open' : 'nav'} aria-label="Primary">
         {publicPages.map(page => <NavLink key={page} to={page === 'Home' ? '/' : `/${page.toLowerCase()}`} onClick={() => setOpen(false)}>{page}</NavLink>)}
-        <NavLink className="button small" to="/signin" onClick={() => setOpen(false)}>Sign in</NavLink>
+        {user
+          ? <button className="button small" onClick={() => {
+            setError('')
+            void onSignOut().then(() => setOpen(false)).catch((err: Error) => setError(err.message))
+          }}>Sign out</button>
+          : <NavLink className="button small" to="/signin" onClick={() => setOpen(false)}>Sign in</NavLink>}
       </nav>
     </header>
-    <main id="main">{children}</main>
+    {user && <nav className="member-nav" aria-label="Members">
+      <NavLink to="/directory">Directory</NavLink><NavLink to="/feed">Community</NavLink>
+      <NavLink to="/jobs">Jobs</NavLink><NavLink to="/profile">Profile</NavLink>
+      {['admin', 'super_admin'].includes(user.role) && <NavLink to="/admin">Admin</NavLink>}
+    </nav>}
+    <main id="main">{error && <p className="message" role="alert">{error}</p>}{children}</main>
     <footer><div><strong>NUFHAS Alumni</strong><p>Stay Connected. Grow Together.</p></div><p>© {new Date().getFullYear()} NUFHAS Alumni</p></footer>
   </>
 }
@@ -26,28 +39,44 @@ function Layout({ children }: { children: React.ReactNode }) {
 function Home() {
   return <>
     <section className="hero">
-      <div><span class="eyebrow">NURUL FARUK HASAN & CO. ALUMNI</span><h1>Stay Connected.<br/><em>Grow Together.</em></h1><p>Build lasting relationships, unlock opportunities, and continue your professional journey with the NUFHAS community.</p><div className="actions"><NavLink className="button" to="/register">Join the network</NavLink><NavLink className="text-link" to="/about">Discover our community →</NavLink></div></div>
-      <div className="hero-card" aria-label="Community highlights"><span>Community</span><strong>One network.<br/>Every chapter.</strong><div className="stat-row"><div><b>2,500+</b><small>Alumni</small></div><div><b>30+</b><small>Countries</small></div></div></div>
+      <div><span className="eyebrow">NURUL FARUK HASAN & CO. ALUMNI</span><h1>Stay Connected.<br/><em>Grow Together.</em></h1><p>Build lasting relationships, unlock opportunities, and continue your professional journey with the NUFHAS community.</p><div className="actions"><NavLink className="button" to="/register">Join the network</NavLink><NavLink className="text-link" to="/about">Discover our community →</NavLink></div></div>
     </section>
   </>
 }
 
-function Placeholder({title}: {title: string}) {
-  return <section className="page"><span className="eyebrow">NUFHAS ALUMNI</span><h1>{title}</h1><div className="empty"><p>Content will be managed by authorized administrators.</p></div></section>
+function Information({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="page"><h1>{title}</h1>{children}</section>
 }
 
-function Register() { return <section className="page narrow"><span className="eyebrow">MEMBER REGISTRATION</span><h1>Join the network</h1><form className="form" onSubmit={e => e.prevent.preventDefault()}><label>Full name<input required name="name" /></label><label>Email address<input required type="email" name="email" /></label><label>Password<input required type="password" name="password" minLength={12} /></label><button className="button" type="submit">Submit for verification</button></form></section> }
-function SignIn() { return <section className="page narrow"><span className="eyebrow">MEMBER PORTAL</span><h1>Sign in</h1><form className="form" onSubmit={e => e.prevent.preventDefault()}><label>Email address<input required type="email" name="email" /></label><label>Password<input required type="password" name="password" /></label><button className="button" type="submit">Sign in</button></form></section> }
-
 export default function App() {
-  return <Layout><Routes>
+  const session = useRemote<User | null>('/me')
+  const user = session.value ?? null
+  const protectedPage = (page: ReactNode) => {
+    if (session.loading) return <Information title="Member portal"><p role="status">Checking your session…</p></Information>
+    if (session.error) return <Information title="Member portal"><p role="alert">{session.error}</p><button onClick={session.reload}>Retry</button></Information>
+    return user ? page : <Navigate to="/signin" replace />
+  }
+
+  async function signOut() {
+    await api('/signout', {})
+    session.setValue(null)
+  }
+
+  return <Layout user={user} onSignOut={signOut}><Routes>
     <Route path="/" element={<Home />} />
-    <Route path="/about" element={<Placeholder title="About the Alumni Network" />} />
-    <Route path="/committee" element={<Placeholder title="Executive Committee" />} />
-    <Route path="/announcements" element={<Placeholder title="Public Announcements" />} />
-    <Route path="/events" element={<Placeholder title="Upcoming Events" />} />
-    <Route path="/contact" element={<Placeholder title="Contact" />} />
-    <Route path="/register" element={<Register />} />
-    <Route path="/signin" element={<SignIn />} />
+    <Route path="/about" element={<Information title="About the Alumni Network"><p>NUFHAS Alumni connects current and former members of Nurul Faruk Hasan &amp; Co. (Deloitte Bangladesh). Members can share professional opportunities, find fellow alumni, and take part in community events.</p></Information>} />
+    <Route path="/committee" element={<Information title="Executive Committee"><p>Committee details will be published when available.</p></Information>} />
+    <Route path="/announcements" element={<Announcements />} />
+    <Route path="/events" element={<Events user={user} />} />
+    <Route path="/contact" element={<Information title="Contact"><p>Official contact details will be published when available.</p></Information>} />
+    <Route path="/register" element={user ? <Navigate to="/profile" replace /> : <Account mode="register" />} />
+    <Route path="/signin" element={user ? <Navigate to="/feed" replace /> : <Account mode="signin" onSignIn={session.reload} />} />
+    <Route path="/directory" element={protectedPage(<Directory />)} />
+    <Route path="/feed" element={protectedPage(<Feed />)} />
+    <Route path="/jobs" element={protectedPage(<Jobs />)} />
+    <Route path="/profile" element={protectedPage(<Profile />)} />
+    <Route path="/admin" element={protectedPage(user && ['admin', 'super_admin'].includes(user.role)
+      ? <Admin /> : <Information title="Admin"><p>Admin access is required.</p></Information>)} />
+    <Route path="*" element={<Information title="Page not found"><NavLink to="/">Return home</NavLink></Information>} />
   </Routes></Layout>
 }

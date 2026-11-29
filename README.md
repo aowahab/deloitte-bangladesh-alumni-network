@@ -1,37 +1,39 @@
 # NUFHAS Alumni
 
-Professional alumni networking platform for former and current members of Nurul Faruk Hasan & Co. (Deloitte Bangladesh).
+A professional network for current and former members of Nurul Faruk Hasan & Co. (Deloitte Bangladesh).
 
-> Project setup is in progress. Development, testing, and deployment configuration are maintained on feature branches; no production deployment occurs automatically.
+The public site shows announcements and upcoming events. An administrator reviews new registrations before members can sign in. Verified members can opt into the directory, submit community posts and job listings for review, and RSVP for events.
 
-## Planned stack
+## Run locally
 
-- React + TypeScript + Vite
-- Tailwind CSS
-- PostgreSQL via Neon
-- Cloudflare R2-compatible object storage
-- Vercel or Netlify hosting adapters
-- GitHub Actions for validation
+Use Node.js 24 and a PostgreSQL database. A local instance or a Neon connection string works. The historical `supabase/migrations` path contains ordinary PostgreSQL migrations.
 
-## Local development
+1. Copy `.env.example` to `.env`. Set `DATABASE_URL` and generate `AUTH_SECRET` with `openssl rand -hex 32`.
+2. Run `npm ci` and `npm run migrate`.
+3. In Bash, create an administrator account using a dedicated email you control. The command reads its password from stdin.
+
+   ```bash
+   read -rsp 'Administrator password: ' alumni_password
+   printf '%s' "$alumni_password" | npm run admin -- admin@example.org "Alumni Admin"
+   unset alumni_password
+   ```
+
+4. Run `npm run api` and `npm run dev` in separate terminals. Open http://localhost:5173. Vite proxies API requests to port 3000.
+
+Approval represents a manual membership review. The administrator should verify affiliation and control of the submitted address through the organisation's existing process before approving an account. The app does not send email. Committee and contact pages await official details.
+
+## Validate
 
 ```bash
-npm install
-npm run dev
+npm run build
+npm test
+TEST_DATABASE_URL=postgres://alumni:YOUR_PASSWORD@localhost:5432/alumni_test npm run test:integration
 ```
 
-## Environment variables
+Use a dedicated test database. The integration test applies migrations and creates sample accounts and content. GitHub Actions provisions a disposable PostgreSQL service for these checks.
 
-See `.env.example`. Never commit real credentials.
+## Deploy
 
-## Status
+The Dockerfile builds the frontend and serves it alongside the API from one Node.js process. Deploy to a Node.js container host behind HTTPS with `DATABASE_URL`, `AUTH_SECRET`, and `APP_ORIGIN` supplied at runtime. Set `APP_ORIGIN` to the exact HTTPS origin without a trailing slash. Configure ingress rate limits for `POST /api/signin` and `POST /api/register`.
 
-- [ ] Application scaffold
-- [ ] Database migrations
-- [ ] Authentication
-- [ ] Member directory
-- [ ] Community feed
-- [ ] Jobs and events
-- [ ] Admin dashboard
-- [ ] Tests
-- [ ] Deployment preparation
+Run `node server/migrate.mjs` as a release step before starting the service. Bootstrap an administrator using `node server/create-admin.mjs` with the same arguments and stdin procedure shown above. Use `GET /api/health` for the database-backed health check. Production sessions use secure, HTTP-only cookies.

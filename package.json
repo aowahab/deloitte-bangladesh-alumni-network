@@ -7,27 +7,31 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
-    "lint": "eslint ."
+    "test": "node --test server/*.test.mjs",
+    "start": "node server/index.mjs",
+    "api": "node --env-file-if-exists=.env server/index.mjs",
+    "migrate": "node --env-file-if-exists=.env server/migrate.mjs",
+    "admin": "node --env-file-if-exists=.env server/create-admin.mjs",
+    "test:integration": "node --test server/integration.mjs"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "latest",
-    "vite": "latest",
-    "typescript": "latest",
+    "lucide-react": "latest",
+    "pg": "^8.16.3",
     "react": "latest",
     "react-dom": "latest",
-    "react-router-dom": "latest",
-    "lucide-react": "latest"
+    "react-router-dom": "latest"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "latest",
+    "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "@types/node": "latest",
+    "@vitejs/plugin-react": "latest",
     "tailwindcss": "latest",
-    "@tailwindcss/vite": "latest",
-    "vitest": "latest",
-    "eslint": "latest",
-    "@eslint/js": "latest",
-    "typescript-eslint": "latest"
+    "typescript": "latest",
+    "vite": "latest"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

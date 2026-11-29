@@ -1,0 +1,291 @@
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { api, useRemote, type User } from './api'
+
+type Item = { id: string }
+type Member = Item & {
+  full_name: string; current_organisation: string | null; current_designation: string | null
+  city: string | null; country: string | null
+}
+type Post = Item & { content: string; full_name: string; created_at: string }
+type Job = Item & { title: string; organisation: string; location: string | null; application_url: string; deadline: string | null }
+type Event = Item & { title: string; description: string; starts_at: string; ends_at: string | null; location: string | null }
+type Announcement = Item & { title: string; content: string; created_at: string }
+type Queue = { registrations: (Item & { full_name: string; email: string })[]; posts: Post[]; jobs: Job[] }
+
+function Page({ title, children, narrow = false }: { title: string; children: ReactNode; narrow?: boolean }) {
+  return <section className={narrow ? 'page narrow' : 'page'}><h1>{title}</h1>{children}</section>
+}
+
+function Message({ error, status }: { error?: string; status?: string }) {
+  return error ? <p className="message" role="alert">{error}</p> : status ? <p className="message" role="status">{status}</p> : null
+}
+
+function Results<T extends Item>({ data, empty, render }: {
+  data: { value?: T[]; loading: boolean; error: string }
+  empty: string
+  render: (item: T) => ReactNode
+}) {
+  if (data.loading || data.error) return <Message error={data.error} status="Loading…" />
+  if (!data.value?.length) return <p className="empty">{empty}</p>
+  return <ul className="results">{data.value.map(item => <li key={item.id}>{render(item)}</li>)}</ul>
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+}
+
+function instant(value: FormDataEntryValue | undefined) {
+  if (typeof value !== 'string' || !value) return ''
+  return new Date(value).toISOString()
+}
+
+function Form({ endpoint, children, button, success, onSaved, dates = [], reset = true }: {
+  endpoint: string
+  children: ReactNode
+  button: string
+  success?: string
+  onSaved?: () => void | Promise<void>
+  dates?: string[]
+  reset?: boolean
+}) {
+  const [pending, setPending] = useState(false)
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const data: Record<string, unknown> = Object.fromEntries(new FormData(form))
+    setPending(true)
+    setError('')
+    setStatus('')
+    try {
+      for (const key of dates) data[key] = instant(typeof data[key] === 'string' ? data[key] : undefined)
+      if (data.visible === 'on') data.visible = true
+      await api(endpoint, data)
+      if (reset) form.reset()
+      setStatus(success ?? '')
+      await onSaved?.()
+    } catch (error) {
+      setError((error as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <form className="form panel" onSubmit={submit}>
+    <fieldset disabled={pending}>
+      {children}
+      <button type="submit" className="button">{pending ? 'Submitting…' : button}</button>
+    </fieldset>
+    <Message error={error} status={status} />
+  </form>
+}
+
+export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSignIn?: () => void }) {
+  const registering = mode === 'register'
+  return <Page title={registering ? 'Join the network' : 'Sign in'} narrow>
+    <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
+      success={registering ? 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
+      onSaved={onSignIn}>
+      {registering && <label>Full name<input required name="name" maxLength={120} autoComplete="name" /></label>}
+      <label>Email address<input required type="email" name="email" maxLength={254} autoComplete={registering ? 'email' : 'username'} /></label>
+      <label>Password<input required name="password" type="password" minLength={registering ? 12 : undefined} maxLength={128}
+        autoComplete={registering ? 'new-password' : 'current-password'} /></label>
+    </Form>
+    <p><Link to={registering ? '/signin' : '/register'}>{registering ? 'Already a member? Sign in' : 'Register for membership'}</Link></p>
+  </Page>
+}
+
+export function Profile() {
+  const profile = useRemote<Omit<Member, 'id'> & { directory_visible: boolean }>('/profile')
+  const value = profile.value
+  return <Page title="My profile" narrow>
+    {value ? <Form endpoint="/profile" button="Save profile" success="Profile saved." reset={false}>
+      <label>Full name<input name="name" defaultValue={value.full_name} required maxLength={120} /></label>
+      <label>Organisation<input name="organisation" defaultValue={value.current_organisation ?? ''} maxLength={120} /></label>
+      <label>Designation<input name="designation" defaultValue={value.current_designation ?? ''} maxLength={120} /></label>
+      <label>City<input name="city" defaultValue={value.city ?? ''} maxLength={100} /></label>
+      <label>Country<input name="country" defaultValue={value.country ?? ''} maxLength={100} /></label>
+      <label className="check"><input type="checkbox" name="visible" defaultChecked={value.directory_visible} /> Show these profile details to verified members in the directory</label>
+    </Form> : <Message error={profile.error} status="Loading…" />}
+  </Page>
+}
+
+export function Directory() {
+  const [search, setSearch] = useState('')
+  const path = '/directory?q=' + encodeURIComponent(search)
+  return <Page title="Member directory">
+    <form className="form panel" role="search" onSubmit={event => {
+      event.preventDefault()
+      setSearch(String(new FormData(event.currentTarget).get('q') ?? '').trim())
+    }}>
+      <label>Search by name, organisation, role, or location<input name="q" type="search" maxLength={100} /></label>
+      <button className="button">Search</button>
+    </form>
+    <DirectoryResults key={path} path={path} />
+  </Page>
+}
+
+function DirectoryResults({ path }: { path: string }) {
+  const members = useRemote<Member[]>(path)
+  return <Results data={members} empty="No matching profiles." render={member => <>
+    <h2>{member.full_name}</h2>
+    <p>{[member.current_designation, member.current_organisation].filter(Boolean).join(' · ')}</p>
+    <p>{[member.city, member.country].filter(Boolean).join(', ')}</p>
+  </>} />
+}
+
+export function Feed() {
+  const posts = useRemote<Post[]>('/feed')
+  return <Page title="Community feed">
+    <Form endpoint="/feed" button="Submit post" success="Your post is awaiting review.">
+      <label>Share an update<textarea name="content" required maxLength={5000} rows={4} /></label>
+    </Form>
+    <Results data={posts} empty="No published posts yet." render={post => <>
+      <h2>{post.full_name}</h2><time dateTime={post.created_at}>{formatDate(post.created_at)}</time>
+      <p className="preserve">{post.content}</p>
+    </>} />
+  </Page>
+}
+
+function JobLink({ url }: { url: string }) {
+  if (!url?.startsWith('https://')) return null
+  return <a href={url} rel="noreferrer">View application</a>
+}
+
+export function Jobs() {
+  const jobs = useRemote<Job[]>('/jobs')
+  return <Page title="Jobs">
+    <details className="panel"><summary>Share a job</summary>
+      <Form endpoint="/jobs" button="Submit job" success="Your job listing is awaiting review." dates={['deadline']}>
+        <label>Job title<input required name="title" maxLength={160} /></label>
+        <label>Organisation<input required name="organisation" maxLength={120} /></label>
+        <label>Location<input name="location" maxLength={120} /></label>
+        <label>Application URL<input required name="application" type="url" placeholder="https://" maxLength={2000} /></label>
+        <label>Application deadline<input name="deadline" type="datetime-local" /></label>
+      </Form>
+    </details>
+    <Results data={jobs} empty="No open jobs yet." render={job => <>
+      <h2>{job.title}</h2><p>{[job.organisation, job.location].filter(Boolean).join(' · ')}</p>
+      {job.deadline && <p>Apply by {formatDate(job.deadline)}</p>}
+      <JobLink url={job.application_url} />
+    </>} />
+  </Page>
+}
+
+export function Announcements() {
+  const announcements = useRemote<Announcement[]>('/announcements')
+  return <Page title="Announcements"><Results data={announcements} empty="No announcements yet." render={item => <>
+    <h2>{item.title}</h2><time dateTime={item.created_at}>{formatDate(item.created_at)}</time>
+    <p className="preserve">{item.content}</p>
+  </>} /></Page>
+}
+
+export function Events({ user }: { user: User | null }) {
+  return <Page title="Upcoming events"><EventList key={user?.id ?? 'guest'} signedIn={Boolean(user)} /></Page>
+}
+
+function EventList({ signedIn }: { signedIn: boolean }) {
+  const events = useRemote<Event[]>('/events')
+  const rsvps = useRemote<Item[]>(signedIn ? '/rsvps' : null)
+  const [pending, setPending] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+
+  async function rsvp(id: string, attending: boolean) {
+    setPending(id)
+    setError('')
+    setStatus('')
+    try {
+      await api('/events/' + id + '/rsvp', { attending })
+      rsvps.setValue(attending ? [...(rsvps.value ?? []), { id }] : rsvps.value?.filter(item => item.id !== id))
+      setStatus(attending ? 'RSVP confirmed.' : 'RSVP cancelled.')
+    } catch (error) {
+      setError((error as Error).message)
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return <>
+    <Message error={error || rsvps.error} status={status} />
+    <Results data={events} empty="No upcoming events." render={event => {
+      const attending = rsvps.value?.some(item => item.id === event.id) ?? false
+      return <>
+        <h2>{event.title}</h2>
+        <p><time dateTime={event.starts_at}>{formatDate(event.starts_at)}</time>
+          {event.ends_at && <> – <time dateTime={event.ends_at}>{formatDate(event.ends_at)}</time></>}</p>
+        {event.location && <p>{event.location}</p>}
+        <p className="preserve">{event.description}</p>
+        {signedIn
+          ? <button className="button" disabled={Boolean(pending) || !rsvps.value}
+            onClick={() => void rsvp(event.id, !attending)}>{pending === event.id ? 'Updating…' : attending ? 'Cancel RSVP' : 'RSVP'}</button>
+          : <Link to="/signin">Sign in to RSVP</Link>}
+      </>
+    }} />
+  </>
+}
+
+export function Admin() {
+  const queue = useRemote<Queue>('/admin/queue')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+
+  async function moderate(type: keyof Queue, id: string, state: string) {
+    setPending(true)
+    setError('')
+    setStatus('')
+    try {
+      await api('/admin/' + type + '/' + id, { state })
+      queue.reload()
+      setStatus('Decision saved.')
+    } catch (error) {
+      setError((error as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function actions(type: keyof Queue, id: string, approve: string, reject: string) {
+    return <div className="row-actions">
+      <button className="button" disabled={pending || queue.loading} onClick={() => void moderate(type, id, approve)}>{approve === 'published' ? 'Publish' : 'Approve'}</button>
+      <button className="button secondary" disabled={pending || queue.loading} onClick={() => void moderate(type, id, reject)}>{reject === 'removed' ? 'Remove' : 'Reject'}</button>
+    </div>
+  }
+
+  return <Page title="Admin dashboard">
+    <Message error={error || queue.error} status={status || (queue.loading ? 'Loading review queue…' : undefined)} />
+    {queue.value && <>
+      <h2>Registration requests</h2>
+      <Results data={{ ...queue, value: queue.value.registrations }} empty="No registrations awaiting review." render={member => <>
+        <h3>{member.full_name}</h3><p>{member.email}</p>{actions('registrations', member.id, 'approved', 'rejected')}
+      </>} />
+      <h2>Pending posts</h2>
+      <Results data={{ ...queue, value: queue.value.posts }} empty="No posts awaiting review." render={post => <>
+        <p className="preserve">{post.content}</p>{actions('posts', post.id, 'published', 'removed')}
+      </>} />
+      <h2>Pending jobs</h2>
+      <Results data={{ ...queue, value: queue.value.jobs }} empty="No jobs awaiting review." render={job => <>
+        <h3>{job.title}</h3><p>{job.organisation}</p><JobLink url={job.application_url} />
+        {actions('jobs', job.id, 'approved', 'rejected')}
+      </>} />
+    </>}
+    <h2>Publish an event</h2>
+    <Form endpoint="/admin/events" button="Publish event" success="Event published." dates={['start', 'end']}>
+      <label>Title<input name="title" required maxLength={160} /></label>
+      <label>Description<textarea name="description" required maxLength={5000} rows={4} /></label>
+      <label>Start time<input name="start" type="datetime-local" required /></label>
+      <label>End time<input name="end" type="datetime-local" /></label>
+      <label>Location<input name="location" maxLength={160} /></label>
+      <label>Capacity<input name="capacity" type="number" min={1} max={100000} /></label>
+    </Form>
+    <h2>Publish an announcement</h2>
+    <Form endpoint="/admin/announcements" button="Publish announcement" success="Announcement published.">
+      <label>Title<input name="title" required maxLength={160} /></label>
+      <label>Announcement<textarea name="content" required maxLength={5000} rows={4} /></label>
+    </Form>
+  </Page>
+}
