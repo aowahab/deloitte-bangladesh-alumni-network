@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { hashPassword, readSession, signSession, verifyPassword } from './auth.mjs'
 import { db, transaction } from './db.mjs'
-import { issueAccountLink, mailEnabled, redeemAccountLink } from './account-mail.mjs'
+import { completePasswordSetup, issueAccountLink, mailEnabled, passwordSetupUser, redeemResetLink, setupSeconds, verifyAccountEmail } from './account-mail.mjs'
 
 const sessionAge = 7 * 24 * 60 * 60
 const secret = process.env.AUTH_SECRET
@@ -59,6 +59,19 @@ function setSession(res, id, application = false) {
   const token = id ? signSession(id, application ? applicationSecret : secret) : ''
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
   res.appendHeader('Set-Cookie', cookie + '=' + token + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (id ? sessionAge : 0) + secure)
+}
+
+function setPasswordSetupCookie(res, grant) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+  res.appendHeader('Set-Cookie', 'alumni_password_setup=' + (grant ?? '') +
+    '; Path=/api/email/password-setup; HttpOnly; SameSite=Lax; Max-Age=' + (grant ? setupSeconds : 0) + secure)
+}
+
+function accountPassword(data) {
+  if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
+    throw new RequestError(400, 'Use a password between 12 and 128 characters.')
+  }
+  return data.password
 }
 
 async function applicantSession(userId, passwordHash = null) {
@@ -134,25 +147,41 @@ export async function api(req, res, url) {
     await issueAccountLink(email, data.purpose)
     return success
   }
+  if (path === '/api/email/verify-otp' && method === 'POST') {
+    const data = await json(req)
+    const isOtp = typeof data.token === 'string' && /^[0-9]{6}$/.test(data.token)
+    const email = isOtp ? field(data, 'email', 254).toLowerCase() : undefined
+    const legacy = typeof data.token === 'string' && /^[a-f0-9]{64}$/.test(data.token)
+    const grant = (isOtp || legacy) && await verifyAccountEmail(data.token, email)
+    if (!grant) throw new RequestError(400, 'This code or link is invalid or expired.')
+    setPasswordSetupCookie(res, grant)
+    return success
+  }
+  if (path === '/api/email/password-setup') {
+    const grant = /(?:^|;\s*)alumni_password_setup=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
+    if (method === 'GET') {
+      if (!await passwordSetupUser(grant)) throw new RequestError(401, 'Verify your email to set your password.')
+      return success
+    }
+    const data = await json(req)
+    const password = accountPassword(data)
+    if (data.confirmPassword !== password) throw new RequestError(400, 'The passwords do not match.')
+    const userId = await completePasswordSetup(grant, password)
+    if (!userId) throw new RequestError(401, 'Verify your email again to set your password.')
+    setPasswordSetupCookie(res, null)
+    setSession(res, null)
+    const application = await applicantSession(userId)
+    setSession(res, application, true)
+    return application ? { ...success, applicationRequired: true } : success
+  }
   if (path === '/api/email/redeem' && method === 'POST') {
     const data = await json(req)
-    if (typeof data.password !== 'string' || data.password.length < 12 || data.password.length > 128) {
-      throw new RequestError(400, 'Use a password between 12 and 128 characters.')
-    }
-    const isOtp = data.purpose === 'verify' && typeof data.token === 'string' && /^[0-9]{6}$/.test(data.token)
-    const email = isOtp ? field(data, 'email', 254).toLowerCase() : undefined
-    const validLink = ['verify', 'reset'].includes(data.purpose) && typeof data.token === 'string' && /^[a-f0-9]{64}$/.test(data.token)
-    const redeemedUser = isOtp || validLink
-      ? await redeemAccountLink(data.token, data.purpose, data.password, email) : null
-    if (!redeemedUser) {
-      throw new RequestError(400, isOtp ? 'This code is invalid or expired. Request a new code if needed.' : 'This link is invalid or expired.')
+    const password = accountPassword(data)
+    if (data.purpose !== 'reset' || typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)
+      || !await redeemResetLink(data.token, password)) {
+      throw new RequestError(400, 'This reset link is invalid or expired.')
     }
     setSession(res, null)
-    const application = data.purpose === 'verify' ? await applicantSession(redeemedUser) : null
-    if (application) {
-      setSession(res, application, true)
-      return { ...success, applicationRequired: true }
-    }
     setSession(res, null, true)
     return success
   }
@@ -230,6 +259,7 @@ export async function api(req, res, url) {
   const sessionId = readSession(req.headers.cookie, secret)
   const applicationId = readSession(req.headers.cookie, applicationSecret, applicationCookie)
   if (path === '/api/signout' && method === 'POST') {
+    setPasswordSetupCookie(res, null)
     const ids = [sessionId, applicationId].filter(Boolean)
     if (ids.length) await db.query('UPDATE sessions SET revoked_at = now() WHERE id = ANY($1::uuid[])', [ids])
     setSession(res, null)
