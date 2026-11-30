@@ -113,7 +113,7 @@ export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSig
   return <Page title={registering ? 'Join the network' : 'Sign in'} narrow>
     <p className="page-intro">{registering
       ? verifyOnRegister
-        ? 'Use the code sent to your email to set a password before the alumni team reviews your membership request.'
+        ? 'Verify your email with a code first. Then set your password and complete your membership application.'
         : 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
       : 'Access the member directory, community feed, jobs and event registration.'}</p>
     {registering && mail.loading ? <Message status="Loading registration…" /> : <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
@@ -145,9 +145,9 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
   const location = useLocation()
   const initialEmail = typeof location.state?.registrationEmail === 'string' ? location.state.registrationEmail : ''
   const mail = useRemote<{ enabled: boolean }>('/account-email')
-  function finish(_data: Record<string, unknown>, result: { applicationRequired?: boolean }) {
-    if (result.applicationRequired) {
-      void navigate('/application', { replace: true })
+  function finish() {
+    if (verifying) {
+      void navigate('/set-password', { replace: true })
       return
     }
     window.history.replaceState(null, '', window.location.pathname)
@@ -155,21 +155,22 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
   }
   return <Page title={verifying ? 'Verify your email' : 'Reset your password'} narrow>
     {complete ? <p role="status">{verifying ? 'Email verified and password set.' : 'Password reset.'} <Link to="/signin">Sign in</Link></p> :
-      /^[a-f0-9]{64}$/.test(token) ? <><Form endpoint="/email/redeem" button="Save new password" onSaved={finish}>
+      /^[a-f0-9]{64}$/.test(token) ? <><Form endpoint={verifying ? '/email/verify-otp' : '/email/redeem'}
+        button={verifying ? 'Verify email' : 'Save new password'} onSaved={finish}>
         <input type="hidden" name="token" value={token} />
-        <input type="hidden" name="purpose" value={purpose} />
-        <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
-      </Form><p><Link to={verifying ? '/verify-email' : '/reset-password'}>Request a new link</Link></p></> : <>
+        {!verifying && <>
+          <input type="hidden" name="purpose" value="reset" />
+          <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
+        </>}
+      </Form><p><Link to={verifying ? '/verify-email' : '/reset-password'}>{verifying ? 'Request a code' : 'Request a new link'}</Link></p></> : <>
         {token && <Message error="This link is invalid. Request a new email below." />}
         {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ? <>
           {verifying && <>
             <p className="page-intro">Enter the six-digit code sent to your email. It expires after 5 minutes. Check your Spam or Junk folder if you do not see the email.</p>
-            <Form endpoint="/email/redeem" button="Verify email and set password" onSaved={finish}>
-              <input type="hidden" name="purpose" value="verify" />
+            <Form endpoint="/email/verify-otp" button="Verify email" onSaved={finish}>
               <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" defaultValue={initialEmail} /></label>
               <label>Verification code<input required name="token" inputMode="numeric" autoComplete="one-time-code"
                 minLength={6} maxLength={6} pattern="[0-9]{6}" /></label>
-              <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
             </Form>
           </>}
           <Form endpoint="/email/request" button={verifying ? 'Send a new code' : 'Send reset email'}
@@ -181,6 +182,26 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
           </Form>
         </> : <p role="status">Account email is unavailable. <Link to="/contact">Contact the alumni team</Link>.</p>}
       </>}
+  </Page>
+}
+
+export function SetPassword() {
+  const navigate = useNavigate()
+  const setup = useRemote<{ ok: true }>('/email/password-setup')
+  return <Page title="Set password" narrow>
+    {setup.loading ? <Message status="Checking email verification…" /> : setup.error ? <>
+      <Message error={setup.error} />
+      <p><Link to="/verify-email">Verify your email</Link></p>
+    </> : setup.value && <>
+      <p className="page-intro">Your email code has been verified. Choose a password of at least 12 characters to continue.</p>
+      <Form endpoint="/email/password-setup" button="Set password and continue" onSaved={(_data, result) => {
+        void navigate(result.applicationRequired ? '/application' : '/signin', { replace: true })
+      }}>
+        <label>New password<input required type="password" name="password" minLength={12} maxLength={128} autoComplete="new-password" /></label>
+        <label>Confirm password<input required type="password" name="confirmPassword" minLength={12} maxLength={128} autoComplete="new-password" /></label>
+      </Form>
+      <p><Link to="/verify-email">Request another verification code</Link></p>
+    </>}
   </Page>
 }
 

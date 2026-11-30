@@ -56,7 +56,7 @@ export async function issueAccountLink(email, purpose, pendingOnly = false) {
   }
 }
 
-export async function redeemAccountLink(token, purpose, password, email) {
+async function consumeAccountProof(token, purpose, email, complete) {
   const hash = email ? otpHash(email, token) : tokenHash(token)
   const { rows: [link] } = email
     ? await db.query(`SELECT a.user_id FROM account_email_links a JOIN users u ON u.id = a.user_id
@@ -80,12 +80,55 @@ export async function redeemAccountLink(token, purpose, password, email) {
         AND failed_attempts < 5 AND ($4::boolean OR token_hash = $2)
       RETURNING token_hash = $2 AS matched`, [link.user_id, hash, purpose, Boolean(email)])
     if (!attempt?.matched) return false
-    const passwordHash = await hashPassword(password)
-    await client.query(`UPDATE users SET password_hash = $2, email_verified_at = COALESCE(email_verified_at, now()), updated_at = now()
-      WHERE id = $1`, [link.user_id, passwordHash])
-    await client.query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [link.user_id])
-    await client.query(`INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,'users',$1::uuid::text)`,
-      [link.user_id, purpose === 'verify' ? 'verified_email' : 'reset_password'])
-    return link.user_id
+    return complete(client, link.user_id)
+  })
+}
+
+async function savePassword(client, userId, purpose, password) {
+  const passwordHash = await hashPassword(password)
+  await client.query(`UPDATE users SET password_hash = $2, email_verified_at = COALESCE(email_verified_at, now()), updated_at = now()
+    WHERE id = $1`, [userId, passwordHash])
+  await client.query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId])
+  await client.query(`INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,'users',$1::uuid::text)`,
+    [userId, purpose === 'verify' ? 'verified_email' : 'reset_password'])
+  return userId
+}
+
+export function redeemResetLink(token, password) {
+  return consumeAccountProof(token, 'reset', undefined, (client, userId) => savePassword(client, userId, 'reset', password))
+}
+
+export const setupSeconds = 900
+
+export function verifyAccountEmail(token, email) {
+  return consumeAccountProof(token, 'verify', email, async (client, userId) => {
+    const grant = randomBytes(32).toString('hex')
+    await client.query(`INSERT INTO account_password_setups (user_id, token_hash, expires_at)
+      VALUES ($1,$2,now() + make_interval(secs => $3))
+      ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at, used_at = NULL`,
+      [userId, tokenHash(grant), setupSeconds])
+    return grant
+  })
+}
+
+export async function passwordSetupUser(grant) {
+  if (!/^[a-f0-9]{64}$/.test(grant ?? '')) return null
+  const { rows: [setup] } = await db.query(`SELECT a.user_id FROM account_password_setups a JOIN users u ON u.id = a.user_id
+    WHERE a.token_hash = $1 AND a.used_at IS NULL AND a.expires_at > now() AND u.role = 'member'
+      AND u.status IN ('pending','verified') AND u.deleted_at IS NULL AND u.email_verified_at IS NULL`, [tokenHash(grant)])
+  return setup?.user_id ?? null
+}
+
+export async function completePasswordSetup(grant, password) {
+  const userId = await passwordSetupUser(grant)
+  if (!userId) return false
+  return transaction(async client => {
+    const { rowCount } = await client.query(`SELECT id FROM users WHERE id = $1 AND role = 'member'
+      AND status IN ('pending','verified') AND deleted_at IS NULL AND email_verified_at IS NULL FOR UPDATE`, [userId])
+    if (!rowCount) return false
+    const used = await client.query(`UPDATE account_password_setups SET used_at = now()
+      WHERE user_id = $1 AND token_hash = $2 AND used_at IS NULL AND expires_at > now()`, [userId, tokenHash(grant)])
+    if (!used.rowCount) return false
+    return savePassword(client, userId, 'verify', password)
   })
 }

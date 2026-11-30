@@ -199,7 +199,8 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
     assert.equal(res.status, status, path + ' ' + JSON.stringify(value))
     const cookies = res.headers.getSetCookie()
     return { value, cookie: cookies.find(item => item.startsWith('alumni_session='))?.split(';')[0],
-      applicationCookie: cookies.find(item => item.startsWith('alumni_application='))?.split(';')[0] }
+      applicationCookie: cookies.find(item => item.startsWith('alumni_application='))?.split(';')[0],
+      setupCookie: cookies.find(item => item.startsWith('alumni_password_setup='))?.split(';')[0] }
   }
   for (let n = 0; ; n++) {
     try {
@@ -223,11 +224,21 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   await send('/email/request', { email: member, purpose: 'verify' })
   assert.equal(messages.length, 1)
   await send('/email/redeem', { token: verify, password, purpose: 'reset' }, 400)
-  const verified = await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member })
-  assert.equal(verified.value.applicationRequired, true)
-  assert.ok(verified.applicationCookie)
-  await send('/email/redeem', { token: verify, password, purpose: 'verify', email: member }, 400)
-  await send('/application', null, 401)
+  const verified = await send('/email/verify-otp', { token: verify, email: member })
+  assert.ok(verified.setupCookie)
+  assert.equal(verified.applicationCookie, undefined)
+  assert.equal((await queue()).some(row => row.email === member), false)
+  await send('/email/verify-otp', { token: verify, email: member }, 400)
+  await send('/signin', { email: member, password }, 401)
+  await send('/application', null, 401, verified.setupCookie)
+  await send('/email/password-setup', null, 401)
+  await send('/email/password-setup', { password, confirmPassword: password }, 401)
+  await send('/email/password-setup', null, 200, verified.setupCookie)
+  await send('/email/password-setup', { password, confirmPassword: newPassword }, 400, verified.setupCookie)
+  const setup = await send('/email/password-setup', { password, confirmPassword: password }, 200, verified.setupCookie)
+  assert.equal(setup.value.applicationRequired, true)
+  assert.ok(setup.applicationCookie)
+  await send('/email/password-setup', { password, confirmPassword: password }, 401, verified.setupCookie)
   const resumed = await send('/signin', { email: member, password })
   assert.equal(resumed.value.applicationRequired, true)
   const applicant = resumed.applicationCookie
@@ -271,8 +282,8 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
     assert.equal(otp.rows[0].lifetime, 300)
     const wrong = secondCode === '000000' ? '000001' : '000000'
     await Promise.all(Array.from({ length: 5 }, () =>
-      send('/email/redeem', { token: wrong, email: second, password, purpose: 'verify' }, 400)))
-    await send('/email/redeem', { token: secondCode, email: second, password, purpose: 'verify' }, 400)
+      send('/email/verify-otp', { token: wrong, email: second }, 400)))
+    await send('/email/verify-otp', { token: secondCode, email: second }, 400)
     await databaseClient.query(`UPDATE account_email_links SET issued_at = now() - interval '71 seconds'
       WHERE user_id = (SELECT id FROM users WHERE email = $1)`, [second])
     const sent = messages.length
@@ -282,7 +293,7 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
     assert.ok(freshCode)
     await databaseClient.query(`UPDATE account_email_links SET expires_at = now() - interval '1 second'
       WHERE user_id = (SELECT id FROM users WHERE email = $1)`, [second])
-    await send('/email/redeem', { token: freshCode, email: second, password, purpose: 'verify' }, 400)
+    await send('/email/verify-otp', { token: freshCode, email: second }, 400)
   } finally {
     await databaseClient.end()
   }
