@@ -146,6 +146,90 @@ test('member approval, community, jobs, and concurrent event registration', { ti
   assert.ok((await request('/rsvps', { cookie: winner })).value.some(item => item.id === event.id))
   await request(rsvp, { cookie: winner, data: { attending: false } })
   await request(rsvp, { cookie: other, data: { attending: true } })
+  // Use the verified member's opt-in profile to exercise messaging and recruiting.
+  await request('/profile', { cookie, data: {
+    name: tag, organisation: 'Example', about: 'Private biography', experience: 'Audit senior',
+    skills: 'Excel\nFinancial reporting', visible: true, profilePrivacy: 'on', showSkills: 'on',
+  } })
+  const publicProfile = (await request('/members/' + profile.id, { cookie: adminCookie })).value
+  assert.deepEqual(publicProfile.professional_details.skills, ['Excel', 'Financial reporting'])
+  assert.equal(publicProfile.professional_details.about, undefined)
+  assert.equal(publicProfile.professional_details.experience, undefined)
+  await request('/feed', { cookie, data: { content: 'Promotion ' + tag, category: 'promotion' } })
+  const promotion = (await queue()).posts.find(item => item.content === 'Promotion ' + tag)
+  await request('/admin/posts/' + promotion.id, { cookie: adminCookie, data: { state: 'published' } })
+  const filtered = (await request('/feed?category=promotion', { cookie })).value
+  assert.ok(filtered.some(item => item.id === promotion.id && item.category === 'promotion' && item.profile_id === profile.id))
+
+  const start = await request('/messages/start', { cookie: adminCookie, data: { memberId: profile.id, content: 'Hello ' + tag } })
+  const direct = '/messages/' + start.value.id
+  await request(direct, { cookie: invited.cookie, status: 404 })
+  assert.equal((await request('/messages', { cookie })).value.find(thread => thread.id === start.value.id).unread, true)
+  await request(direct + '/send', { cookie: adminCookie, data: { content: 'Premature reply' }, status: 403 })
+  await request(direct + '/decision', { cookie: adminCookie, data: { state: 'accepted' }, status: 400 })
+  await request(direct + '/decision', { cookie, data: { state: 'accepted' } })
+  const thread = (await request(direct, { cookie })).value
+  const messageId = thread.messages[0].id
+  await request(direct + '/read', { cookie, data: { through: messageId } })
+  assert.equal((await request('/messages', { cookie })).value.find(item => item.id === start.value.id).unread, false)
+  await request(direct + '/report', { cookie, data: { messageId, reason: 'Test report' } })
+  const reportMessage = (await queue()).messageReports.find(item => item.content === 'Hello ' + tag)
+  assert.ok(reportMessage)
+  await request('/admin/message-reports/' + reportMessage.id, { cookie: adminCookie, data: { state: 'resolved' } })
+  await request('/messages/block', { cookie: adminCookie, data: { memberId: profile.id, active: true } })
+  await request(direct + '/send', { cookie, data: { content: 'Blocked reply' }, status: 403 })
+  await request('/messages/block', { cookie: adminCookie, data: { memberId: profile.id, active: false } })
+  await request(direct + '/send', { cookie, data: { content: 'Reply accepted' } })
+
+  await request('/jobs', { cookie: adminCookie, data: { title: 'Easy Apply ' + tag, organisation: 'Example',
+    location: 'Dhaka', employmentType: 'full_time', workMode: 'hybrid', easyApply: true, description: 'Audit role' } })
+  const [ownJob] = (await request('/jobs?own=1', { cookie: adminCookie })).value.filter(item => item.title === 'Easy Apply ' + tag)
+  assert.equal(ownJob.status, 'pending')
+  await request('/jobs/' + ownJob.id, { cookie, status: 404 })
+  await request('/admin/jobs/' + ownJob.id, { cookie: adminCookie, data: { state: 'approved' } })
+  const matchingJobs = (await request('/jobs?q=' + tag + '&location=dhaka&type=full_time&mode=hybrid', { cookie })).value
+  assert.deepEqual(matchingJobs.map(item => item.id), [ownJob.id])
+  const pdf = Buffer.from('%PDF-1.4\n%%EOF\n')
+  const profileVersion = (await request('/profile', { cookie })).value.profile_version
+  const data = { coverLetter: 'Application letter', cv: pdf.toString('base64'), share: true, profileVersion }
+  const apply = '/jobs/' + ownJob.id + '/apply'
+  await request(apply, { cookie, data: { ...data, cv: 'YWJj' }, status: 400 })
+  await request(apply, { cookie: adminCookie, data, status: 400 })
+  await request(apply, { cookie, data: { ...data, profileVersion: 'outdated' }, status: 409 })
+  const submitted = await Promise.all([1, 2].map(() => request(apply, { cookie, data })))
+  assert.deepEqual(submitted[0].value, submitted[1].value)
+  const { id: applicationId, thread_id: applicationThread } = submitted[0].value
+  const applicationPath = '/jobs/applications/' + applicationId
+  const { value: packageDetails } = await request(applicationPath, { cookie: adminCookie })
+  assert.equal(packageDetails.cover_letter, data.coverLetter)
+  assert.equal(packageDetails.profile_snapshot.professional_details.about, 'Private biography')
+  assert.equal(packageDetails.profile_snapshot.email, undefined)
+  await request(applicationPath, { cookie: invited.cookie, status: 404 })
+  await request(applicationPath + '/status', { cookie, data: { status: 'shortlisted' }, status: 404 })
+  await request(applicationPath + '/status', { cookie: adminCookie, data: { status: 'shortlisted' } })
+  assert.equal((await request(applicationPath, { cookie })).value.status, 'shortlisted')
+  const unauthorized = await fetch(origin + '/api' + applicationPath + '/cv', { headers: { Cookie: invited.cookie } })
+  assert.equal(unauthorized.status, 404)
+  for (const authorization of [cookie, adminCookie]) {
+    const download = await fetch(origin + '/api' + applicationPath + '/cv', { headers: { Cookie: authorization } })
+    assert.equal(download.status, 200)
+    assert.match(download.headers.get('content-disposition'), /^attachment;/)
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf)
+  }
+  const inbox = (await request('/messages', { cookie: adminCookie })).value
+  const newest = inbox.find(item => item.id === applicationThread)
+  assert.ok(newest && newest.job_id === ownJob.id && !newest.applied_by_me && newest.unread)
+  const cursor = new URLSearchParams({ before: newest.id, at: newest.updated_at_cursor })
+  const olderThreads = (await request('/messages?' + cursor, { cookie: adminCookie })).value
+  assert.ok(olderThreads.some(item => item.id === start.value.id))
+  assert.ok(olderThreads.every(item => item.id !== applicationThread))
+  const myApplications = (await request('/messages', { cookie })).value
+  assert.ok(myApplications.some(item => item.id === applicationThread && item.applied_by_me && item.application_status === 'shortlisted'))
+  await request('/messages/' + applicationThread + '/send', { cookie: adminCookie, data: { content: 'Interview invitation' } })
+  const response = (await request('/messages/' + applicationThread, { cookie })).value
+  assert.ok(response.messages.some(item => item.content === 'Interview invitation'))
+  await request('/jobs/' + ownJob.id + '/close', { cookie: adminCookie, data: {} })
+  await request(apply, { cookie: invited.cookie, data, status: 409 })
   await request('/signout', { cookie, data: {} })
   assert.equal((await request('/me', { cookie })).value, null)
 

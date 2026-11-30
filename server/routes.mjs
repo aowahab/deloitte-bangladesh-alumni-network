@@ -1,55 +1,15 @@
 import { createHash } from 'node:crypto'
 import { hashPassword, readSession, signSession, verifyPassword } from './auth.mjs'
 import { db, transaction } from './db.mjs'
+import { RequestError, date, field, json, success, uuid } from './request.mjs'
+import { messaging, listMessageReports } from './messaging.mjs'
+import { careers } from './careers.mjs'
+export { RequestError } from './request.mjs'
 import { completePasswordSetup, issueAccountLink, mailEnabled, passwordSetupUser, redeemResetLink, setupSeconds, verifyAccountEmail } from './account-mail.mjs'
 
 const sessionAge = 7 * 24 * 60 * 60
 const secret = process.env.AUTH_SECRET
 if (!secret || Buffer.byteLength(secret) < 32) throw new Error('AUTH_SECRET must contain at least 32 bytes')
-
-export class RequestError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-function field(data, key, max, required = true) {
-  const value = typeof data[key] === 'string' ? data[key].trim() : ''
-  if (value.length > max || (required && !value)) throw new RequestError(400, 'Check the ' + key + ' field.')
-  return value || null
-}
-
-function date(data, key, required = true) {
-  const value = field(data, key, 35, required)
-  if (value && (!/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)))) {
-    throw new RequestError(400, 'Enter a valid date and time.')
-  }
-  return value && new Date(value).toISOString()
-}
-
-async function json(req) {
-  if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
-    throw new RequestError(415, 'Expected JSON.')
-  }
-  const chunks = []
-  let size = 0
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length
-    if (size > 32_768) {
-      req.resume()
-      throw new RequestError(413, 'Request is too large.')
-    }
-    chunks.push(chunk)
-  }
-  try {
-    const data = JSON.parse(Buffer.concat(chunks).toString())
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
-    return data
-  } catch {
-    throw new RequestError(400, 'Invalid request.')
-  }
-}
 
 const applicationCookie = 'alumni_application'
 const applicationSecret = secret + ':application'
@@ -106,13 +66,27 @@ function membershipApplication(data) {
 }
 
 const list = async (sql, params = []) => (await db.query(sql, params)).rows
-const success = { ok: true }
 const reportReasons = ['harassment', 'spam', 'privacy', 'other']
 const reportPostPath = /^\/api\/feed\/([a-f0-9-]{36})\/report$/
 const reviewReportPath = /^\/api\/admin\/reports\/([a-f0-9-]{36})$/
 
 async function audit(client, actor, action, type, id) {
   await client.query('INSERT INTO audit_logs (actor_id, action, resource_type, resource_id) VALUES ($1,$2,$3,$4)', [actor, action, type, id])
+}
+
+function professionalDetails(data) {
+  const details = {}
+  if (Object.hasOwn(data, 'about')) details.about = field(data, 'about', 2000, false)
+  for (const key of ['experience','articleship','education','qualifications','skills','achievements']) {
+    if (!Object.hasOwn(data, key)) continue
+    const value = field(data, key, 2500, false)
+    const lines = value ? value.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : []
+    if (lines.length > 15 || lines.some(line => line.length > 240)) {
+      throw new RequestError(400, 'Use up to 15 short entries for ' + key + '.')
+    }
+    details[key] = lines
+  }
+  return details
 }
 
 export async function api(req, res, url) {
@@ -295,14 +269,33 @@ export async function api(req, res, url) {
 
   if (path === '/api/profile') {
     if (method === 'GET') {
-      return (await list('SELECT full_name, current_organisation, current_designation, city, country, directory_visible FROM member_profiles WHERE user_id = $1', [user.id]))[0]
+      return (await list('SELECT full_name, current_organisation, current_designation, city, country, directory_visible, professional_details, privacy, updated_at::text AS profile_version FROM member_profiles WHERE user_id = $1', [user.id]))[0]
     }
-    const data = await json(req)
+    const data = await json(req, 65_536)
     await db.query(`UPDATE member_profiles SET full_name = $2, current_organisation = $3, current_designation = $4,
-      city = $5, country = $6, directory_visible = $7, updated_at = now() WHERE user_id = $1`,
+      city = $5, country = $6, directory_visible = $7,
+      professional_details = professional_details || $8::jsonb, privacy = privacy || $9::jsonb, updated_at = now() WHERE user_id = $1`,
     [user.id, field(data, 'name', 120), field(data, 'organisation', 120, false), field(data, 'designation', 120, false),
-      field(data, 'city', 100, false), field(data, 'country', 100, false), data.visible === true])
+      field(data, 'city', 100, false), field(data, 'country', 100, false), data.visible === true,
+      JSON.stringify(professionalDetails(data)), JSON.stringify(data.profilePrivacy === 'on' ? { about: data.showAbout === 'on', career: data.showCareer === 'on', skills: data.showSkills === 'on' } : {})])
     return success
+  }
+  const memberProfile = new RegExp('^/api/members/(' + uuid + ')$').exec(path)
+  if (memberProfile && method === 'GET') {
+    const [profile] = await list(`SELECT p.user_id AS id, p.full_name, p.current_organisation, p.current_designation, p.city, p.country,
+      jsonb_strip_nulls(jsonb_build_object(
+        'about', CASE WHEN p.privacy->>'about' = 'true' THEN p.professional_details->'about' END,
+        'experience', CASE WHEN p.privacy->>'career' = 'true' THEN p.professional_details->'experience' END,
+        'articleship', CASE WHEN p.privacy->>'career' = 'true' THEN p.professional_details->'articleship' END,
+        'education', CASE WHEN p.privacy->>'career' = 'true' THEN p.professional_details->'education' END,
+        'qualifications', CASE WHEN p.privacy->>'career' = 'true' THEN p.professional_details->'qualifications' END,
+        'skills', CASE WHEN p.privacy->>'skills' = 'true' THEN p.professional_details->'skills' END,
+        'achievements', CASE WHEN p.privacy->>'skills' = 'true' THEN p.professional_details->'achievements' END
+      )) AS professional_details
+      FROM member_profiles p JOIN users u ON u.id = p.user_id
+      WHERE p.user_id = $1 AND p.directory_visible AND u.status = 'verified' AND u.deleted_at IS NULL`, [memberProfile[1]])
+    if (!profile) throw new RequestError(404, 'This member profile is unavailable.')
+    return profile
   }
   if (path === '/api/directory' && method === 'GET') {
     const search = (url.searchParams.get('q') ?? '').trim().slice(0, 100).toLowerCase()
@@ -314,13 +307,16 @@ export async function api(req, res, url) {
   }
   if (path === '/api/feed') {
     if (method === 'GET') {
-      return list(`SELECT posts.id, posts.content, posts.created_at, p.full_name, posts.author_id = $1 AS mine,
+      return list(`SELECT posts.id, posts.content, posts.created_at, posts.category, p.full_name, CASE WHEN p.directory_visible THEN posts.author_id END AS profile_id, posts.author_id = $1 AS mine,
         EXISTS (SELECT 1 FROM post_reports r WHERE r.post_id = posts.id AND r.reporter_id = $1) AS reported FROM posts
         JOIN member_profiles p ON p.user_id = posts.author_id
-        WHERE posts.status = 'published' ORDER BY posts.created_at DESC LIMIT 100`, [user.id])
+        WHERE posts.status = 'published' AND ($2::text IS NULL OR posts.category = $2)
+        ORDER BY posts.created_at DESC LIMIT 100`, [user.id, url.searchParams.get('category')])
     }
     const data = await json(req)
-    await db.query('INSERT INTO posts (author_id, content) VALUES ($1,$2)', [user.id, field(data, 'content', 5000)])
+    const category = data.category ?? 'update'
+    if (!['update','achievement','promotion','life_event'].includes(category)) throw new RequestError(400, 'Choose a post category.')
+    await db.query('INSERT INTO posts (author_id, content, category) VALUES ($1,$2,$3)', [user.id, field(data, 'content', 5000), category])
     return success
   }
   const reportPost = reportPostPath.exec(path)
@@ -338,25 +334,8 @@ export async function api(req, res, url) {
     })
     return success
   }
-  if (path === '/api/jobs') {
-    if (method === 'GET') {
-      return list(`SELECT id, title, organisation, location, application_url, deadline
-        FROM job_postings WHERE status = 'approved' AND (deadline IS NULL OR deadline > now())
-        ORDER BY created_at DESC LIMIT 100`)
-    }
-    const data = await json(req)
-    const application = field(data, 'application', 2000)
-    try {
-      const url = new URL(application)
-      if (url.protocol !== 'https:' || url.username || url.password) throw new Error()
-    } catch {
-      throw new RequestError(400, 'Enter a valid HTTPS application link.')
-    }
-    await db.query(`INSERT INTO job_postings (poster_id, title, organisation, location, application_url, deadline)
-      VALUES ($1,$2,$3,$4,$5,$6)`, [user.id, field(data, 'title', 160), field(data, 'organisation', 120),
-      field(data, 'location', 120, false), application, date(data, 'deadline', false)])
-    return success
-  }
+  if (path === '/api/jobs' || path.startsWith('/api/jobs/')) return careers(req, url, user.id)
+  if (path === '/api/messages' || path.startsWith('/api/messages/')) return messaging(req, url, user.id)
   if (path === '/api/rsvps' && method === 'GET') {
     return list("SELECT event_id AS id FROM event_registrations WHERE user_id = $1 AND rsvp_status = 'registered'", [user.id])
   }
@@ -409,21 +388,32 @@ async function admin(req, url, actor) {
     return { items, next: rows.length > 25 ? items.at(-1).id : null }
   }
   if (path === '/api/admin/queue' && req.method === 'GET') {
-    const [registrations, posts, jobs, reports] = await Promise.all([
+    const [registrations, posts, jobs, reports, messageReports] = await Promise.all([
       list(`SELECT r.id, p.full_name, u.email, r.application FROM registration_requests r
         JOIN users u ON u.id = r.user_id JOIN member_profiles p ON p.user_id = u.id
         WHERE r.decision = 'pending' AND u.status = 'pending' AND u.deleted_at IS NULL AND (NOT u.email_verification_required OR u.email_verified_at IS NOT NULL) AND (NOT r.application_required OR r.submitted_at IS NOT NULL) ORDER BY r.created_at LIMIT 100`),
-      list("SELECT id, content FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
-      list("SELECT id, title, organisation, application_url FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
+      list("SELECT id, content, category FROM posts WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
+      list("SELECT id, title, organisation, application_url, description, easy_apply FROM job_postings WHERE status = 'pending' ORDER BY created_at LIMIT 100"),
       list(`SELECT r.id, r.reason, r.details, r.created_at, p.content, author.full_name AS author_name
         FROM post_reports r JOIN posts p ON p.id = r.post_id
         JOIN member_profiles author ON author.user_id = p.author_id
         WHERE r.resolution IS NULL AND p.status = 'published' ORDER BY r.created_at, r.id LIMIT 100`),
+      listMessageReports(),
     ])
-    return { registrations, posts, jobs, reports }
+    return { registrations, posts, jobs, reports, messageReports }
   }
   if (req.method !== 'POST') throw new RequestError(404, 'Page not found.')
   const data = await json(req)
+  const messageReport = new RegExp('^/api/admin/message-reports/(' + uuid + ')$').exec(path)
+  if (messageReport) {
+    if (data.state !== 'resolved') throw new RequestError(400, 'Choose a report decision.')
+    await transaction(async client => {
+      const result = await client.query('UPDATE message_reports SET resolved_at = now() WHERE id = $1 AND resolved_at IS NULL', [messageReport[1]])
+      if (!result.rowCount) throw new RequestError(409, 'This report has already been reviewed.')
+      await audit(client, actor, 'resolved', 'message_reports', messageReport[1])
+    })
+    return success
+  }
   const reviewReport = reviewReportPath.exec(path)
   if (reviewReport) {
     if (!['dismissed', 'hidden'].includes(data.state)) throw new RequestError(400, 'Choose a report decision.')

@@ -1,10 +1,12 @@
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { ArrowRight, BriefcaseBusiness, LayoutDashboard, LogIn, Menu, MessageCircle, UserRound, UsersRound, X } from 'lucide-react'
+import { ArrowRight, BriefcaseBusiness, LayoutDashboard, LogIn, Menu, Mail, MessageCircle, UserRound, UsersRound, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, useRemote, type User } from './api'
 import { MemberHome } from './MemberHome'
 import { Home } from './Home'
-import { Account, AccountEmail, Admin, AdminSetup, Announcements, AuditHistory, Committee, Directory, Events, Feed, Jobs, MembershipApplication, Profile, SetPassword } from './pages'
+import { Jobs, JobDetails } from './Careers'
+import { Inbox, NewMessage } from './Messaging'
+import { Account, AccountEmail, Admin, AdminSetup, Announcements, AuditHistory, Committee, Directory, Events, Feed, MemberProfile, MembershipApplication, Profile, SetPassword } from './pages'
 
 const publicPages = [
   { title: 'Home', href: '/' },
@@ -52,6 +54,7 @@ function Layout({ children, user, onSignOut }: { children: ReactNode; user: User
       <NavLink to="/members"><LayoutDashboard size={17} aria-hidden="true" /> Member hub</NavLink>
       <NavLink to="/feed"><MessageCircle size={17} aria-hidden="true" /> Community</NavLink>
       <NavLink to="/directory"><UsersRound size={17} aria-hidden="true" /> Directory</NavLink>
+      <NavLink to="/messages"><Mail size={17} aria-hidden="true" /> Messages</NavLink>
       <NavLink to="/jobs"><BriefcaseBusiness size={17} aria-hidden="true" /> Jobs</NavLink>
       <NavLink to="/profile"><UserRound size={17} aria-hidden="true" /> Profile</NavLink>
       {admin && <NavLink to="/admin"><LayoutDashboard size={17} aria-hidden="true" /> Admin</NavLink>}
@@ -122,9 +125,13 @@ export default function App() {
     <Route path="/admin-setup" element={<AdminSetup />} />
     <Route path="/signin" element={user ? <Navigate to={signInDestination} replace /> : <Account mode="signin" onSignIn={session.reload} />} />
     <Route path="/members" element={protectedPage(user ? <MemberHome user={user} /> : null)} />
+    <Route path="/members/:id" element={protectedPage(user ? <MemberProfile selfId={user.id} /> : null)} />
     <Route path="/directory" element={protectedPage(<Directory />)} />
     <Route path="/feed" element={protectedPage(<Feed />)} />
     <Route path="/jobs" element={protectedPage(<Jobs />)} />
+    <Route path="/jobs/:id" element={protectedPage(<JobDetails />)} />
+    <Route path="/messages/new/:id" element={protectedPage(<NewMessage />)} />
+    <Route path="/messages/*" element={protectedPage(<Inbox />)} />
     <Route path="/profile" element={protectedPage(<Profile />)} />
     <Route path="/admin" element={adminPage(<Admin />)} />
     <Route path="/admin/audit" element={adminPage(<AuditHistory />)} />
