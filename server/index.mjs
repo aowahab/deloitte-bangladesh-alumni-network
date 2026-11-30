@@ -39,7 +39,16 @@ const server = createServer({ requestTimeout: 30_000 }, async (req, res) => {
     if (!url.pathname.startsWith('/api/')) return await serve(req, res, url)
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
-    res.end(JSON.stringify(await api(req, res, url)))
+    const result = await api(req, res, url)
+    if (Buffer.isBuffer(result)) {
+      res.setHeader('Content-Type', 'application/pdf')
+      res.setHeader('Content-Disposition', 'attachment; filename="alumni-cv.pdf"')
+      res.setHeader('Content-Length', result.length)
+      res.setHeader('Content-Security-Policy', 'sandbox')
+      res.end(result)
+    } else {
+      res.end(JSON.stringify(result))
+    }
   } catch (error) {
     if (!(error instanceof RequestError)) console.error('Request failed', error.code ?? error.name)
     res.writeHead(error instanceof RequestError ? error.status : 500, {

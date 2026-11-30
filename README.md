@@ -6,6 +6,8 @@ The public site shows announcements and upcoming events. An administrator review
 
 See the [alumni product roadmap](docs/alumni-roadmap.md) for launch requirements and growth stages.
 
+Verified members can share categorized community posts, choose which professional profile sections appear in the directory, and send private message requests. Jobs support workplace and employment filters, external application links, and Easy Apply. Easy Apply sends a private profile snapshot, cover letter, and PDF CV (up to 2 MB) to the job poster’s Job Applications folder. Application packages are available to the applicant and job poster inside the app.
+
 ## Run locally
 
 Use Node.js 24 and a PostgreSQL database. A local instance or a Neon connection string works. The historical `supabase/migrations` path contains ordinary PostgreSQL migrations.

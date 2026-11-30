@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, useRemote, type User } from './api'
 import { eventCalendar } from './calendar'
 
@@ -10,8 +10,17 @@ type Member = Item & {
   full_name: string; current_organisation: string | null; current_designation: string | null
   city: string | null; country: string | null
 }
-type Post = Item & { content: string; full_name: string; created_at: string }
-type Job = Item & { title: string; organisation: string; location: string | null; application_url: string; deadline: string | null }
+const postCategories = { update: 'Personal update', achievement: 'Achievement', promotion: 'Promotion', life_event: 'Life event' }
+type PostCategory = keyof typeof postCategories
+type Post = Item & { content: string; full_name: string; created_at: string; category: PostCategory; profile_id: string | null }
+type MessageReport = Item & { reason: string; created_at: string; content: string; sender_name: string }
+export const professionalSections = [
+  ['experience', 'Work experience'], ['articleship', 'Articleship'], ['education', 'Education'],
+  ['qualifications', 'Qualifications'], ['skills', 'Skills'], ['achievements', 'Achievements'],
+] as const
+export type ProfessionalDetails = Partial<Record<(typeof professionalSections)[number][0], string[]>> & { about?: string | null }
+export type ProfessionalProfile = Omit<Member, 'id'> & { professional_details: ProfessionalDetails }
+type Job = Item & { title: string; organisation: string; location: string | null; application_url: string | null; deadline: string | null; description?: string | null; easy_apply?: boolean }
 type Event = Item & { title: string; description: string; starts_at: string; ends_at: string | null; location: string | null }
 type Announcement = Item & { title: string; content: string; created_at: string }
 type CommitteeMember = { name: string; role: string }
@@ -26,7 +35,7 @@ const affiliations = {
 type Affiliation = keyof typeof affiliations
 type ApplicationDetails = { affiliation: Affiliation; startYear: number; endYear: number | null; role: string; note: string | null }
 type ApplicationStatus = { full_name: string; decision: 'pending' | 'approved' | 'rejected'; submitted_at: string | null }
-type Queue = { registrations: (Item & { full_name: string; email: string; application: ApplicationDetails | null })[]; posts: Post[]; jobs: Job[]; reports: Report[] }
+type Queue = { registrations: (Item & { full_name: string; email: string; application: ApplicationDetails | null })[]; posts: Post[]; jobs: Job[]; reports: Report[]; messageReports: MessageReport[] }
 
 const reportLabels: Record<ReportReason, string> = {
   harassment: 'Harassment or abuse',
@@ -35,15 +44,15 @@ const reportLabels: Record<ReportReason, string> = {
   other: 'Other',
 }
 
-function Page({ title, children, narrow = false }: { title: string; children: ReactNode; narrow?: boolean }) {
+export function Page({ title, children, narrow = false }: { title: string; children: ReactNode; narrow?: boolean }) {
   return <section className={narrow ? 'page narrow' : 'page'}><h1>{title}</h1>{children}</section>
 }
 
-function Message({ error, status }: { error?: string; status?: string }) {
+export function Message({ error, status }: { error?: string; status?: string }) {
   return error ? <p className="message" role="alert">{error}</p> : status ? <p className="message" role="status">{status}</p> : null
 }
 
-function Results<T extends Item>({ data, empty, render }: {
+export function Results<T extends Item>({ data, empty, render }: {
   data: { value?: T[]; loading: boolean; error: string }
   empty: string
   render: (item: T) => ReactNode
@@ -53,7 +62,7 @@ function Results<T extends Item>({ data, empty, render }: {
   return <ul className="results">{data.value.map(item => <li key={item.id}>{render(item)}</li>)}</ul>
 }
 
-function formatDate(value: string) {
+export function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
@@ -62,9 +71,9 @@ function instant(value: FormDataEntryValue | undefined) {
   return new Date(value).toISOString()
 }
 
-function Form({ endpoint, children, button, success, onSaved, dates = [], reset = true }: {
+export function Form({ endpoint, children, button, success, onSaved, dates = [], reset = true }: {
   endpoint: string
-  children: ReactNode
+  children?: ReactNode
   button: string
   success?: string
   onSaved?: (data: Record<string, unknown>, result: { applicationRequired?: boolean }) => void | Promise<void>
@@ -310,7 +319,9 @@ export function AdminSetup() {
 }
 
 export function Profile() {
-  const profile = useRemote<Omit<Member, 'id'> & { directory_visible: boolean }>('/profile')
+  const profile = useRemote<ProfessionalProfile & {
+    directory_visible: boolean; privacy: { about?: boolean; career?: boolean; skills?: boolean }
+  }>('/profile')
   const value = profile.value
   return <Page title="My profile" narrow>
     {value ? <Form endpoint="/profile" button="Save profile" success="Profile saved." reset={false}>
@@ -319,8 +330,50 @@ export function Profile() {
       <label>Designation<input name="designation" defaultValue={value.current_designation ?? ''} maxLength={120} /></label>
       <label>City<input name="city" defaultValue={value.city ?? ''} maxLength={100} /></label>
       <label>Country<input name="country" defaultValue={value.country ?? ''} maxLength={100} /></label>
-      <label className="check"><input type="checkbox" name="visible" defaultChecked={value.directory_visible} /> Show these profile details to verified members in the directory</label>
+      <h2>Professional details</h2>
+      <label>About<textarea name="about" rows={4} maxLength={2000} defaultValue={value.professional_details.about ?? ''} /></label>
+      <p className="page-intro">Use one line per entry. For work or education, include the role, organisation and years.</p>
+      {professionalSections.map(([key, label]) => <label key={key}>{label}
+        <textarea name={key} rows={2} maxLength={2500} defaultValue={value.professional_details[key]?.join('\n') ?? ''} />
+      </label>)}
+      <h2>Profile visibility</h2>
+      <input name="profilePrivacy" type="hidden" value="on" />
+      <label className="check"><input type="checkbox" name="visible" defaultChecked={value.directory_visible} /> List my name, current role, organisation and location in the verified member directory</label>
+      <label className="check"><input type="checkbox" name="showAbout" defaultChecked={value.privacy.about} /> Show About on my member profile</label>
+      <label className="check"><input type="checkbox" name="showCareer" defaultChecked={value.privacy.career} /> Show experience, articleship, education and qualifications on my member profile</label>
+      <label className="check"><input type="checkbox" name="showSkills" defaultChecked={value.privacy.skills} /> Show skills and achievements on my member profile</label>
     </Form> : <Message error={profile.error} status="Loading…" />}
+  </Page>
+}
+
+export function ProfessionalSections({ details }: { details: ProfessionalDetails }) {
+  return <>
+    {details.about && <section><h3>About</h3><p className="preserve">{details.about}</p></section>}
+    {professionalSections.map(([key, label]) => details[key]?.length ? <section key={key}>
+      <h3>{label}</h3><ul className={key === 'skills' ? 'skill-list' : 'profile-entries'}>
+        {details[key].map((line, index) => <li key={index}>{line}</li>)}
+      </ul>
+    </section> : null)}
+  </>
+}
+
+export function MemberProfile({ selfId }: { selfId: string }) {
+  const { id } = useParams()
+  return <MemberProfileDetails key={id} id={id ?? ''} selfId={selfId} />
+}
+
+function MemberProfileDetails({ id, selfId }: { id: string; selfId: string }) {
+  const profile = useRemote<ProfessionalProfile>('/members/' + id)
+  const value = profile.value
+  return <Page title={value?.full_name ?? 'Member profile'}>
+    <Link to="/directory">Back to directory</Link>
+    {value ? <article className="panel professional-profile">
+      <p>{[value.current_designation, value.current_organisation].filter(Boolean).join(' · ')}</p>
+      <p>{[value.city, value.country].filter(Boolean).join(', ')}</p>
+      {id === selfId ? <Link className="button" to="/profile">Edit profile</Link>
+        : <Link className="button" to={'/messages/new/' + id}>Message</Link>}
+      <ProfessionalSections details={value.professional_details} />
+    </article> : <Message error={profile.error} status="Loading member profile…" />}
   </Page>
 }
 
@@ -342,24 +395,61 @@ export function Directory() {
 function DirectoryResults({ path }: { path: string }) {
   const members = useRemote<Member[]>(path)
   return <Results data={members} empty="No matching profiles." render={member => <>
-    <h2>{member.full_name}</h2>
+    <h2><Link to={'/members/' + member.id}>{member.full_name}</Link></h2>
     <p>{[member.current_designation, member.current_organisation].filter(Boolean).join(' · ')}</p>
     <p>{[member.city, member.country].filter(Boolean).join(', ')}</p>
   </>} />
 }
 
 export function Feed() {
-  const posts = useRemote<(Post & { mine: boolean; reported: boolean })[]>('/feed')
-  return <Page title="Community feed">
-    <Form endpoint="/feed" button="Submit post" success="Your post is awaiting review.">
-      <label>Share an update<textarea name="content" required maxLength={5000} rows={4} /></label>
-    </Form>
-    <Results data={posts} empty="No published posts yet." render={post => <>
-      <h2>{post.full_name}</h2><time dateTime={post.created_at}>{formatDate(post.created_at)}</time>
+  const [category, setCategory] = useState('')
+  const events = useRemote<Event[]>('/events')
+  const announcements = useRemote<Announcement[]>('/announcements')
+  return <section className="page community-page">
+    <div className="community-columns">
+      <aside className="community-sidebar" aria-label="Community shortcuts">
+        <h2>Alumni network</h2>
+        <Link to="/members">Member Hub</Link><Link to="/directory">Member directory</Link>
+        <Link to="/messages">Messages</Link><Link to="/jobs">Jobs</Link><Link to="/profile">Edit profile</Link>
+      </aside>
+      <section className="community-main" aria-labelledby="feed-title">
+        <h1 id="feed-title">Community feed</h1>
+        <Form endpoint="/feed" button="Submit post" success="Your post is awaiting review.">
+          <label>Post category<select name="category">
+            {Object.entries(postCategories).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
+          <label>Share an update<textarea name="content" required maxLength={5000} rows={4} /></label>
+        </Form>
+        <label className="feed-filter">Filter posts<select value={category} onChange={event => setCategory(event.target.value)}>
+          <option value="">All posts</option>
+          {Object.entries(postCategories).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+        <FeedPosts key={category} category={category} />
+      </section>
+      <aside className="community-sidebar" aria-label="Network updates">
+        <h2>Upcoming events</h2>
+        {events.value?.slice(0, 3).map(event => <Link key={event.id} to="/events">{event.title}</Link>)}
+        {!events.value?.length && <p>{events.error ? 'Events unavailable.' : events.loading ? 'Loading events…' : 'No upcoming events.'}</p>}
+        <Link to="/events">All events</Link>
+        <h2>Announcements</h2>
+        {announcements.value?.slice(0, 3).map(notice => <Link key={notice.id} to="/announcements">{notice.title}</Link>)}
+        {!announcements.value?.length && <p>{announcements.error ? 'Announcements unavailable.' : announcements.loading ? 'Loading announcements…' : 'No announcements yet.'}</p>}
+        <Link to="/announcements">All announcements</Link>
+      </aside>
+    </div>
+  </section>
+}
+
+function FeedPosts({ category }: { category: string }) {
+  const posts = useRemote<(Post & { mine: boolean; reported: boolean })[]>('/feed' + (category ? '?category=' + category : ''))
+  return <Results data={posts} empty="No published posts yet." render={post => <>
+      <div className="post-header"><span className="member-avatar" aria-hidden="true">{post.full_name.slice(0, 1)}</span><div>
+        <h2>{post.profile_id ? <Link to={'/members/' + post.profile_id}>{post.full_name}</Link> : post.full_name}</h2>
+        <time dateTime={post.created_at}>{formatDate(post.created_at)}</time>
+      </div><span className="category-label">{postCategories[post.category]}</span></div>
       <p className="preserve">{post.content}</p>
       {!post.mine && <PostReport key={post.id} postId={post.id} reported={post.reported} />}
     </>} />
-  </Page>
 }
 
 function PostReport({ postId, reported }: { postId: string; reported: boolean }) {
@@ -378,29 +468,9 @@ function PostReport({ postId, reported }: { postId: string; reported: boolean })
   </details>
 }
 
-function JobLink({ url }: { url: string }) {
+function JobLink({ url }: { url: string | null }) {
   if (!url?.startsWith('https://')) return null
   return <a href={url} rel="noreferrer">View application</a>
-}
-
-export function Jobs() {
-  const jobs = useRemote<Job[]>('/jobs')
-  return <Page title="Jobs">
-    <details className="panel"><summary>Share a job</summary>
-      <Form endpoint="/jobs" button="Submit job" success="Your job listing is awaiting review." dates={['deadline']}>
-        <label>Job title<input required name="title" maxLength={160} /></label>
-        <label>Organisation<input required name="organisation" maxLength={120} /></label>
-        <label>Location<input name="location" maxLength={120} /></label>
-        <label>Application URL<input required name="application" type="url" placeholder="https://" maxLength={2000} /></label>
-        <label>Application deadline<input name="deadline" type="datetime-local" /></label>
-      </Form>
-    </details>
-    <Results data={jobs} empty="No open jobs yet." render={job => <>
-      <h2>{job.title}</h2><p>{[job.organisation, job.location].filter(Boolean).join(' · ')}</p>
-      {job.deadline && <p>Apply by {formatDate(job.deadline)}</p>}
-      <JobLink url={job.application_url} />
-    </>} />
-  </Page>
 }
 
 export function Announcements() {
@@ -549,7 +619,7 @@ export function Admin() {
     setError('')
     setStatus('')
     try {
-      await api('/admin/' + type + '/' + id, { state })
+      await api('/admin/' + (type === 'messageReports' ? 'message-reports' : type) + '/' + id, { state })
       queue.reload()
       setStatus('Decision saved.')
     } catch (error) {
@@ -597,9 +667,18 @@ export function Admin() {
           <button className="button secondary" disabled={pending || queue.loading} onClick={() => void moderate('reports', report.id, 'dismissed')}>Dismiss report</button>
         </div>
       </>} />
+      <h2>Reported messages</h2>
+      <Results data={{ ...queue, value: queue.value.messageReports }} empty="No open message reports." render={report => <>
+        <h3>Message from {report.sender_name}</h3><p>{report.reason}</p>
+        <blockquote className="preserve report-quote">{report.content}</blockquote>
+        <time dateTime={report.created_at}>{formatDate(report.created_at)}</time>
+        <div className="row-actions"><button className="button secondary" type="button" disabled={pending || queue.loading}
+          onClick={() => void moderate('messageReports', report.id, 'resolved')}>Mark reviewed</button></div>
+      </>} />
       <h2>Pending jobs</h2>
       <Results data={{ ...queue, value: queue.value.jobs }} empty="No jobs awaiting review." render={job => <>
         <h3>{job.title}</h3><p>{job.organisation}</p><JobLink url={job.application_url} />
+        {job.easy_apply && <p>Easy Apply enabled</p>}{job.description && <p className="preserve">{job.description}</p>}
         {actions('jobs', job.id, 'approved', 'rejected')}
       </>} />
     </>}
