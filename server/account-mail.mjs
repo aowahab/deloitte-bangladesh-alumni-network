@@ -17,22 +17,23 @@ const transport = testPort
 const tokenHash = token => createHash('sha256').update(token).digest('hex')
 const otpHash = (email, code) => createHmac('sha256', process.env.AUTH_SECRET)
   .update('nufhas-verify-otp:' + email + ':' + code).digest('hex')
-const otpSeconds = 70
+const otpSeconds = 300
+const otpResendSeconds = 70
 export const mailEnabled = Boolean(transport)
 
-export async function issueAccountLink(email, purpose) {
+export async function issueAccountLink(email, purpose, pendingOnly = false) {
   const verify = purpose === 'verify'
   const token = verify ? String(randomInt(1_000_000)).padStart(6, '0') : randomBytes(32).toString('hex')
   const hash = verify ? otpHash(email, token) : tokenHash(token)
   const { rowCount } = await db.query(`INSERT INTO account_email_links (user_id, purpose, token_hash, expires_at)
     SELECT id, $2, $3, now() + make_interval(secs => $4) FROM users
-    WHERE email = $1 AND deleted_at IS NULL AND role = 'member'
+    WHERE email = $1 AND deleted_at IS NULL AND role = 'member' AND (NOT $6::boolean OR status = 'pending')
       AND (($2 = 'verify' AND status IN ('pending','verified') AND email_verified_at IS NULL)
         OR ($2 = 'reset' AND status = 'verified' AND email_verified_at IS NOT NULL))
     ON CONFLICT (user_id, purpose) DO UPDATE SET token_hash = EXCLUDED.token_hash,
       expires_at = EXCLUDED.expires_at, issued_at = now(), used_at = NULL, failed_attempts = 0
     WHERE account_email_links.issued_at <= now() - make_interval(secs => $5)`,
-  [email, purpose, hash, verify ? otpSeconds : 3600, verify ? otpSeconds : 600])
+  [email, purpose, hash, verify ? otpSeconds : 3600, verify ? otpResendSeconds : 600, pendingOnly])
   if (!rowCount) return
 
   try {
@@ -41,7 +42,7 @@ export async function issueAccountLink(email, purpose) {
       to: [{ address: email, name: '' }],
       subject: verify ? 'Verify your NUFHAS Alumni email' : 'Reset your NUFHAS Alumni password',
       text: verify
-        ? 'Your NUFHAS Alumni verification code is ' + token + '. It expires in 70 seconds.\n\n'
+        ? 'Your NUFHAS Alumni verification code is ' + token + '. It expires in 5 minutes.\n\n'
           + 'Enter the code at ' + process.env.APP_ORIGIN + '/verify-email. Ignore this email if you did not request it.'
         : 'Set a new NUFHAS Alumni password.\n\n' + process.env.APP_ORIGIN + '/reset-password#' + token
           + '\n\nThis link expires in one hour. If you did not request it, you can ignore this email.',

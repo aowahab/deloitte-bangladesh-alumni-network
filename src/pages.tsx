@@ -117,7 +117,7 @@ export function Account({ mode, onSignIn }: { mode: 'register' | 'signin'; onSig
         : 'Membership is open to current and former NUFHAS colleagues. The alumni team will review your request.'
       : 'Access the member directory, community feed, jobs and event registration.'}</p>
     {registering && mail.loading ? <Message status="Loading registration…" /> : <Form key={mode} endpoint={'/' + mode} button={registering ? 'Submit for verification' : 'Sign in'}
-      success={registering ? verifyOnRegister ? 'Check your inbox for a code, then open Verify email to enter it. The code expires in 70 seconds.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
+      success={registering ? verifyOnRegister ? 'Check your inbox for a code, then open Verify email to enter it. The code expires in 5 minutes.' : 'If this email is eligible for a new registration, the alumni team will review it.' : undefined}
       onSaved={verifyOnRegister ? data => {
         void navigate('/verify-email', { state: { registrationEmail: data.email } })
       } : (_data, result) => {
@@ -163,7 +163,7 @@ export function AccountEmail({ purpose }: { purpose: 'verify' | 'reset' }) {
         {token && <Message error="This link is invalid. Request a new email below." />}
         {mail.loading ? <Message status="Checking email availability…" /> : mail.value?.enabled ? <>
           {verifying && <>
-            <p className="page-intro">Enter the six-digit code sent to your email. It expires after 70 seconds.</p>
+            <p className="page-intro">Enter the six-digit code sent to your email. It expires after 5 minutes. Check your Spam or Junk folder if you do not see the email.</p>
             <Form endpoint="/email/redeem" button="Verify email and set password" onSaved={finish}>
               <input type="hidden" name="purpose" value="verify" />
               <label>Email address<input required type="email" name="email" maxLength={254} autoComplete="email" defaultValue={initialEmail} /></label>

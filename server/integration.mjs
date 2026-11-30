@@ -214,6 +214,8 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   const { cookie: adminCookie } = await send('/signin', { email: admin, password })
   await send('/register', { email: member, name: tag })
   assert.equal(messages.length, 1)
+  await send('/register', { email: member, name: tag })
+  assert.equal(messages.length, 1)
   const verify = messages[0].replace(/=\r?\n/g, '').match(/verification code is ([0-9]{6})/)?.[1]
   assert.ok(verify)
   const queue = async () => (await send('/admin/queue', null, 200, adminCookie)).value.registrations
@@ -266,15 +268,15 @@ test('member verification and password recovery through SMTP', { timeout: 30_000
   try {
     const otp = await databaseClient.query(`SELECT extract(epoch FROM a.expires_at - a.issued_at)::int AS lifetime
       FROM account_email_links a JOIN users u ON u.id = a.user_id WHERE u.email = $1 AND a.purpose = 'verify'`, [second])
-    assert.equal(otp.rows[0].lifetime, 70)
+    assert.equal(otp.rows[0].lifetime, 300)
     const wrong = secondCode === '000000' ? '000001' : '000000'
     await Promise.all(Array.from({ length: 5 }, () =>
       send('/email/redeem', { token: wrong, email: second, password, purpose: 'verify' }, 400)))
     await send('/email/redeem', { token: secondCode, email: second, password, purpose: 'verify' }, 400)
-    await databaseClient.query(`UPDATE account_email_links SET issued_at = now() - interval '71 seconds', expires_at = now() - interval '1 second'
+    await databaseClient.query(`UPDATE account_email_links SET issued_at = now() - interval '71 seconds'
       WHERE user_id = (SELECT id FROM users WHERE email = $1)`, [second])
     const sent = messages.length
-    await send('/email/request', { email: second, purpose: 'verify' })
+    await send('/register', { email: second, name: 'OTP limits' })
     assert.equal(messages.length, sent + 1)
     const freshCode = messages.at(-1).match(/verification code is ([0-9]{6})/)?.[1]
     assert.ok(freshCode)
