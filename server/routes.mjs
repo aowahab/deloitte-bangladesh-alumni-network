@@ -188,16 +188,15 @@ export async function api(req, res, url) {
       throw new RequestError(400, 'Use a password between 12 and 128 characters.')
     }
     const passwordHash = mailEnabled ? 'setup_pending' : await hashPassword(data.password)
-    const created = await transaction(async client => {
+    await transaction(async client => {
       const { rows: [user] } = await client.query(
         'INSERT INTO users (email, password_hash, email_verification_required) VALUES ($1,$2,$3) ON CONFLICT (email) DO NOTHING RETURNING id',
         [email, passwordHash, mailEnabled])
-      if (!user) return false
+      if (!user) return
       await client.query('INSERT INTO member_profiles (user_id, full_name) VALUES ($1,$2)', [user.id, name])
       await client.query('INSERT INTO registration_requests (user_id, application_required) VALUES ($1,$2)', [user.id, mailEnabled])
-      return true
     })
-    if (created && mailEnabled) await issueAccountLink(email, 'verify')
+    if (mailEnabled) await issueAccountLink(email, 'verify', true)
     return success
   }
   if (path === '/api/signin' && method === 'POST') {
